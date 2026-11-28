@@ -15,12 +15,26 @@ name: build-apk
 on:
   release:
     types: [published]
+  # 28.11.2026: сборка на каждый pull request. Нужна, чтобы защита ветки main
+  # имела смысл: правило «обязательная зелёная проверка» смотрит именно сюда, и
+  # участник сразу видит, собирается его правка или нет. Из форка секреты не
+  # приходят, поэтому шаг с ключом подписи ниже сам отключается, а сборка идёт
+  # с обычным debug-ключом: нам важно, что КОД собирается, а не чем подписан
+  # тестовый APK.
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
         description: 'Тег существующего релиза для загрузки APK (пусто = только артефакт)'
         required: false
         default: ''
+
+# Новый пуш в ту же ветку отменяет прежнюю сборку: минуты runner'а не уходят на
+# устаревший коммит.
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -40,14 +54,28 @@ jobs:
           java-version: '17'
 
       - name: Restore debug keystore
+        env:
+          KEY_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         # Подпись обязана совпасть с той, что стоит у пользователя: иначе
         # апдейт не встанет поверх (signature mismatch) и придётся сносить
         # приложение. Ключ (залит base64 в секрет) кладём в runner.temp и
         # отдаём сборке явно через BV_DEBUG_KEYSTORE — AGP на раннере сам
         # ищет debug-keystore не в $HOME/.android и молча родил бы новый.
+        #
+        # 28.11.2026, pull request из форка: секреты чужим форкам GitHub не
+        # отдаёт, поэтому здесь проверяем наличие ключа. Пустой путь передавать
+        # сборке ОПАСНО: build.gradle.kts смотрит «есть ли переменная», а не
+        # «пустая ли», и на пустом пути сборка падал бы с невнятной ошибкой.
+        # Без переменной AGP спокойно берёт обычный debug-ключ, а для проверки
+        # «код собирается» подпись не важна.
         run: |
+          if [ -z "$KEY_B64" ]; then
+            echo "Секрета с ключом нет (pull request из форка) — собираем с обычным debug-ключом"
+            exit 0
+          fi
           mkdir -p "$RUNNER_TEMP/keystore"
-          printf '%s' "${{ secrets.DEBUG_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/keystore/debug.keystore"
+          printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/keystore/debug.keystore"
+          echo "BV_DEBUG_KEYSTORE=$RUNNER_TEMP/keystore/debug.keystore" >> "$GITHUB_ENV"
 
       - name: Компоненты Android SDK
         run: |
@@ -64,8 +92,8 @@ jobs:
           gradle-version: '9.1.0'
 
       - name: Сборка
-        env:
-          BV_DEBUG_KEYSTORE: ${{ runner.temp }}/keystore/debug.keystore
+        # BV_DEBUG_KEYSTORE приходит из шага выше через GITHUB_ENV, и только
+        # когда ключ действительно есть.
         run: |
           # В gradle.properties лимиты JVM ужаты под локальный контейнер
           # (~1.5 GB RAM) — на раннере от них Metaspace OOM. Поднимаем только
