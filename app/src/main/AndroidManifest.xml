@@ -297,7 +297,14 @@
              настроек чтения он не трогает. -->
         <receiver
             android:name=".TestHooks"
-            android:exported="true">
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <!-- 29.11.2026 (из pull request #1): команды самопроверки принимает
+                 только тот, у кого есть разрешение DUMP — это adb shell и root.
+                 Раньше приёмник был открыт любому приложению на телефоне, а он
+                 умеет включать запись журнала в logcat и запускать чтение.
+                 Наши команды через adb от этого не страдают: у shell это
+                 разрешение есть, самоопрос после установки проходит. -->
             <intent-filter>
                 <action android:name="com.cuber.bookvoice.TEST.mirror" />
                 <action android:name="com.cuber.bookvoice.TEST.broken" />
