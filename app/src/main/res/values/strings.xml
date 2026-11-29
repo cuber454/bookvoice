@@ -361,7 +361,7 @@
     <!-- Вход в библиотеку (#20, msg4240): «Моя полка» flibusta открывается только
          после логина (HTTP Basic). Пароль в текстах не участвует никогда. -->
     <string name="catalog_login_menu">Войти в библиотеку…</string>
-    <string name="catalog_logout_menu">Выйти из библиотеки (%1$s)</string>
+    <string name="catalog_logout_menu">Выйти из библиотеки</string>
     <string name="catalog_logout_done">Вышел из библиотеки</string>
     <string name="catalog_login_title">Вход в библиотеку: %1$s</string>
     <string name="catalog_login_user">Имя пользователя</string>
@@ -1040,6 +1040,7 @@
          «Прослушать»: без книги выбор голоса послушать больше не на чем, а
          образец фразы слышно сразу на текущих голосе, скорости и тоне. -->
     <string name="voice_preview">Прослушать</string>
+    <string name="voice_preview_row">Прочитать образец голоса</string>
     <string name="voice_preview_sample">Так звучит выбранный голос, скорость и тон чтения</string>
     <string name="voice_preview_failed">Голосовой движок не запустился — выбери его в «Голос и движок»</string>
     <string name="no_engines">Движки не найдены</string>

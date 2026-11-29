@@ -570,21 +570,12 @@ class VoicePicker(
         }
     }
 
-    /** Подпись первой строки отдельно от остальных: читалке она нужна на каждый
-     *  старт/паузу, а пересобирать из-за неё строки-значения незачем.
-     *
-     *  Она же и говорит, что строка сделает (msg5640): книга открыта —
-     *  «Читать/Пауза», книги нет (Настройки) — «Прослушать», образец фразы.
-     *  Одна строка в одном месте, а разное поведение названо вслух, а не
-     *  угадывается. */
+    /** Подпись первой строки: она всегда означает одно — пробу голоса.
+     *  Читалке подпись больше не меняет (29.11.2026): кнопку «Читать» отсюда
+     *  убрали, чтение живёт на своём экране. Метод оставлен, потому что его
+     *  зовут на каждый старт и паузу. */
     fun refreshPlayLabel() {
-        playRow.text = when {
-            target == Target.REPLY -> ctx.getString(R.string.reply_read)
-            host.hasBook() ->
-                if (host.isPlaying()) ctx.getString(R.string.pause)
-                else ctx.getString(R.string.voice_read_start)
-            else -> ctx.getString(R.string.voice_preview)
-        }
+        playRow.text = ctx.getString(R.string.voice_preview_row)
     }
 
     /** С какого языка открывать списки: выбранный руками (msg5622), а если
@@ -772,6 +763,9 @@ class VoicePicker(
             if (v.name != cur) {
                 p.selectVoice(v.name)
                 host.voiceApplied(v, pickLang)
+                // 29.11.2026: голос подобрали сами — всё равно даём услышать его
+                // образцом, а не текущим предложением книги.
+                if (target == Target.MAIN) playSample(v.name)
             }
             return
         }
@@ -814,6 +808,8 @@ class VoicePicker(
                             MainActivity.rememberVoiceForEngine(prefs, p.enginePackage, pick.name)
                         }
                         host.voiceApplied(pick, code)
+                        // 29.11.2026: тот же образец после автоподбора по языку.
+                        if (target == Target.MAIN) playSample(pick.name)
                     }
                     refresh()
                     host.redraw()
@@ -874,17 +870,13 @@ class VoicePicker(
                     host.voiceApplied(v, voiceLang)
                     refresh()
                     host.redraw()
-                    // Книги нет (Настройки) — сразу слушаем голос образцом фразы,
-                    // не выходя из списка. С открытой книгой перечитку текущего
-                    // предложения делает сам voiceApplied (msg5604), образец там
-                    // не нужен.
-                    // 19.10.2026: образец говорим ОТДЕЛЬНЫМ плеером ([playSample]).
-                    // Раньше он шёл через живого плеера книги, и читалка считала
-                    // его своей фразой: после образца продолжала книгу с того же
-                    // места — «книга читается сама, а кнопка стоит „Начать
-                    // чтение“» (жалоба тестера). Заодно [playSample] ставит книгу
-                    // на паузу, чтобы два голоса не звучали разом.
-                    if (!host.hasBook()) playSample()
+                    // 29.11.2026 (просьба Сержа): «когда выбираю голос, он читает
+                    // текущее предложение, пускай читает образец». Поэтому образец
+                    // звучит ВСЕГДА, а не только в Настройках, где книги нет:
+                    // перечитки текущей фразы книги больше нет (см.
+                    // MainActivity.voiceApplied). Книга при этом ставится на паузу
+                    // внутри [playSample], чтобы два голоса не звучали разом.
+                    if (target == Target.MAIN) playSample(v.name)
                 }
                 .setNegativeButton(R.string.toc_close, null)
                 .create()
@@ -1033,12 +1025,20 @@ class VoicePicker(
     /** Первая строка набора — действие, поэтому настоящая кнопка: слово
      *  «кнопка» здесь уместно и отличает её от строк-значений.
      *
-     *  Книга открыта — читать/пауза; книги нет (Настройки) — прослушать образец
-     *  фразы (msg5640). Строка одна и та же и стоит на одном и том же месте,
-     *  меняется только её работа и подпись. */
+     *  29.11.2026 (просьба Сержа): в этой строке ТОЛЬКО проба голоса, во всех
+     *  трёх местах, где набор живёт (читалка, Настройки, окно реплик). Кнопку
+     *  «Читать» он попросил убрать: «в диалоге выбора голоса „Читать“ запускает
+     *  чтение всего текста, а не маленький тестовый кусок», и на экране это
+     *  выглядело как два одинаковых действия. Чтение и пауза книги есть на самом
+     *  экране читалки, дублировать их здесь незачем.
+     *
+     *  Работа строки: в читалке и Настройках — образец отдельным плеером
+     *  ([playSample]), в окне реплик — образец репликовым голосом через хост
+     *  (свой экземпляр, чтобы не перебить книгу). */
     private fun actionRow(): Button = Button(ctx).apply {
         textSize = 16f
         isAllCaps = false
+        text = ctx.getString(R.string.voice_preview_row)
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         setPadding(dp(12f), 0, dp(12f), 0)
         layoutParams = LinearLayout.LayoutParams(
@@ -1049,15 +1049,11 @@ class VoicePicker(
             bottomMargin = dp(6f)
         }
         setOnClickListener {
-            if (target == Target.REPLY) {
-                // В окне реплик эта строка — проба репликовым голосом, и читает
-                // её хост своим экземпляром, чтобы не перебить чтение книги.
-                host.togglePlay()
-            } else if (host.hasBook()) {
-                host.togglePlay()
-            } else {
-                playSample()
-            }
+            // 29.11.2026: книга больше НЕ читается этой строкой. В читалке и
+            // Настройках образец говорит отдельный плеер, в окне реплик —
+            // репликовый голос через хост (свой экземпляр, чтобы не перебить
+            // чтение книги).
+            if (target == Target.REPLY) host.togglePlay() else playSample()
         }
     }
 
@@ -1068,29 +1064,32 @@ class VoicePicker(
      *  «пусть звучит». */
     private val main = Handler(Looper.getMainLooper())
 
-    private fun playSample() {
-        // Два голоса разом звучать не должны: читалка точно молчит (книги нет),
-        // но движок мог остаться в чужом окне.
+    fun playSample(voiceName: String? = null) {
+        // Два голоса разом звучать не должны: читалка точно молчит (книгу ставим
+        // на паузу), но движок мог остаться в чужом окне.
         ReaderEngine.pausePlayback()
         val p = SampleVoice.take(ctx)
         if (p.isReady) {
-            speakSample(p)
+            speakSample(p, voiceName)
             return
         }
         p.setEngine(prefs.getString(MainActivity.KEY_ENGINE, null)) { ok ->
             main.post {
-                if (ok) speakSample(p)
+                if (ok) speakSample(p, voiceName)
                 else host.toast(ctx.getString(R.string.voice_preview_failed))
             }
         }
     }
 
-    private fun speakSample(p: SpeechPlayer) {
+    private fun speakSample(p: SpeechPlayer, voiceName: String? = null) {
         p.stop()
         p.speed = prefs.getFloat(MainActivity.KEY_SPEED, 1f)
         p.pitch = prefs.getFloat(MainActivity.KEY_PITCH, 1f)
         p.volume = prefs.getFloat(MainActivity.KEY_VOLUME, 1f)
-        prefs.getString(MainActivity.KEY_VOICE, null)?.let { p.selectVoice(it) }
+        // 29.11.2026: голос называет тот, кто его только что выбрал. Через настройки
+        // он ещё не сохранён (панель пишет их при закрытии), и образец звучал бы
+        // ПРЕЖНИМ голосом — то есть ровно то, на что жаловался Серж.
+        (voiceName ?: prefs.getString(MainActivity.KEY_VOICE, null))?.let { p.selectVoice(it) }
         // 19.10.2026, разбор журнала тестера («голоса не переключаются»):
         // образец фразы — всегда ОДИН И ТОТ ЖЕ текст, а кэш сыгранных ищет звук
         // по тексту. Поэтому после смены голоса играл файл ПРЕЖНЕГО голоса:
