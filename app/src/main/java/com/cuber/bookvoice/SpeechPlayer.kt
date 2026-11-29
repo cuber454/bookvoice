@@ -636,6 +636,12 @@ class SpeechPlayer(context: Context) {
      *  же вторая жалоба: «выбираю голос, а звучит другой из этого движка». */
     @Volatile private var voiceCacheOwner: String? = null
 
+    /** Плеер закрыт ([shutdown]): ответы движка, которые ещё летят, применять
+     *  некуда. 29.11.2026 (из pull request #1): сторож тот же, что у списка
+     *  голосов, — без него после закрытия читалки ответ писал в кэш мёртвого
+     *  экземпляра и мог сбить настройку у следующего. */
+    @Volatile private var closed = false
+
     /** Один поток на все вопросы к движку о голосах: заказы к движку не должны
      *  копиться и мешать друг другу. */
     private val voiceIo: ExecutorService = Executors.newSingleThreadExecutor { r ->
@@ -649,35 +655,49 @@ class SpeechPlayer(context: Context) {
     /** Спросить у движка список голосов. Ответ кладём в [voiceCache], [then]
      *  зовём на главном потоке — когда ответ пришёл или движок молчит. */
     fun refreshVoices(then: (() -> Unit)? = null) {
+        if (closed) return
         val t = tts
         if (t == null || !ready) {
             then?.let { cb -> main.post { cb() } }
             return
         }
         val askedFor = enginePackage
-        voiceIo.execute {
-            val from = SystemClock.elapsedRealtime()
-            val list = runCatching { t.voices?.toList() }.getOrNull()
-            // Пустой ответ не затирает прежний список: движок мог ответить «не
-            // готово», а голоса, которые он называл раньше, никуда не делись.
-            if (!list.isNullOrEmpty() || voiceCache.isEmpty()) {
-                voiceCache = list.orEmpty()
-                // Список помечаем движком, который его отдал: по этой пометке
-                // видно, можно ли уже решать про голоса (см. [voicesFresh]).
-                voiceCacheOwner = askedFor ?: ""
+        // 29.11.2026: после [shutdown] поток уже закрыт, и постановка задачи в
+        // него бросила бы RejectedExecutionException. Гонка узкая, но падать в
+        // ней незачем.
+        runCatching {
+            voiceIo.execute {
+                val from = SystemClock.elapsedRealtime()
+                val list = runCatching { t.voices?.toList() }.getOrNull()
+                val took = SystemClock.elapsedRealtime() - from
+                // 29.11.2026 (из pull request #1): кэш пишем ТОЛЬКО на главном
+                // потоке и только если ответ пришёл от ТОГО ЖЕ движка. Раньше
+                // сюда писал фоновый поток, и запоздалый ответ ПРЕЖНЕГО движка
+                // мог лечь поверх списка нового: тогда выбранного голоса в
+                // списке «нет», наша же проверка голос не ставит, и звучит
+                // голос движка по умолчанию — ровно жалоба «выбираю голос, а
+                // читается системным». Пока движок один (наш случай), порядок
+                // ответов тот же, что и был.
+                main.post {
+                    if (closed || t !== tts) return@post
+                    // Пустой ответ не затирает прежний список: движок мог
+                    // ответить «не готово», а голоса, которые он называл
+                    // раньше, никуда не делись.
+                    if (!list.isNullOrEmpty() || voiceCache.isEmpty()) {
+                        voiceCache = list.orEmpty()
+                        // Список помечаем движком, который его отдал: по этой
+                        // пометке видно, можно ли уже решать про голоса (см.
+                        // [voicesFresh]).
+                        voiceCacheOwner = askedFor ?: ""
+                    }
+                    // Строка для будущих разборов: сколько движок думал над
+                    // списком.
+                    if (took > voicesSlowMs) {
+                        Diag.log(appContext, "tts", "движок отдавал список голосов $took мс")
+                    }
+                    then?.invoke()
+                }
             }
-            // Строка для будущих разборов: сколько движок думал над списком. Если
-            // однажды снова начнут приходить «закрыть или подождать», по ней сразу
-            // видно, тот ли это запрос (см. шапку [voiceCache]).
-            val took = SystemClock.elapsedRealtime() - from
-            if (took > voicesSlowMs) {
-                Diag.log(
-                    appContext, "tts",
-                    "движок отдавал список голосов $took мс — в стороне это пустяк, " +
-                        "а на главном потоке было бы «закрыть или подождать»",
-                )
-            }
-            main.post { then?.invoke() }
         }
     }
 
@@ -695,10 +715,19 @@ class SpeechPlayer(context: Context) {
     /** Спросить список голосов у движка реплик (в стороне от главного потока). */
     private fun refreshReplyVoices() {
         val t = replyTts ?: return
-        if (!replyReady) return
-        voiceIo.execute {
-            val list = runCatching { t.voices?.toList() }.getOrNull()
-            if (!list.isNullOrEmpty() || replyVoiceCache.isEmpty()) replyVoiceCache = list.orEmpty()
+        if (closed || !replyReady) return
+        runCatching {
+            voiceIo.execute {
+                val list = runCatching { t.voices?.toList() }.getOrNull()
+                // Тот же сторож, что в [refreshVoices]: список репликового движка
+                // пишется на главном потоке и только от нынешнего движка реплик.
+                main.post {
+                    if (closed || t !== replyTts) return@post
+                    if (!list.isNullOrEmpty() || replyVoiceCache.isEmpty()) {
+                        replyVoiceCache = list.orEmpty()
+                    }
+                }
+            }
         }
     }
 
@@ -6899,6 +6928,7 @@ class SpeechPlayer(context: Context) {
     }
 
     fun shutdown() {
+        closed = true
         onDone = null
         onNeedNext = null
         onNeedAfter = null
@@ -6914,6 +6944,13 @@ class SpeechPlayer(context: Context) {
         runCatching { tts?.shutdown() }
         tts = null
         ready = false
+        // 29.11.2026 (из pull request #1): поток вопросов о голосах и снимки
+        // списков больше не нужны. Без этого закрытый экземпляр продолжал
+        // держать поток и списки голосов.
+        runCatching { voiceIo.shutdownNow() }
+        voiceCache = emptyList()
+        replyVoiceCache = emptyList()
+        voiceCacheOwner = null
         // Чистим ТОЛЬКО свой каталог: общий вычищал бы заготовки соседнего
         // экземпляра (например, читалки, если закрывается пробный плеер настроек).
         runCatching { synthDir.deleteRecursively() }
