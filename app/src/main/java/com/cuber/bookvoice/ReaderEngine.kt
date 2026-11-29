@@ -1300,9 +1300,18 @@ internal object ReaderEngine {
         if (want != null && want != voiceName) return
         val (ch, s) = startPlace()
         if (book?.chapters?.getOrNull(ch)?.sentences.isNullOrEmpty()) return
-        val raw = chunkText(ch, s, spanAt(ch, s, first = true)) ?: return
-        val first = Roles.splitSpeech(raw)?.firstOrNull() ?: raw
-        p.prewarm(first, ch * 1_000_000L + s)
+        // 28.11.2026 (журнал Сержа 00:43:07, проба 306): грели фразу в 164 знака,
+        // а чтение в 00:43:10 попросило фразу в 205 знаков — заготовка не
+        // пригодилась, первую фразу движок писал с нуля, и до первого звука было
+        // 43 секунды. Причина в том, что здесь стояло `first = true`: длина
+        // первой фразы зависит от флага [firstPhraseShort], а это ПОЛЕ живёт от
+        // фразы к фразе, и на момент прогрева в нём лежал остаток прежнего
+        // перехода. Плюс текст брался ДО словаря. Теперь считаем ровно то, что
+        // попросит чтение: та же склейка ([spanAt] без чужого флага), те же куски
+        // ролей и тот же словарь (общая дверь [voicedFragments]).
+        val span = if (shortFirstPhrase) 1 else spanAt(ch, s)
+        val head = voicedFragments(ch, s, span).firstOrNull() ?: return
+        p.prewarm(head, ch * 1_000_000L + s)
     }
 
     /** Начать чтение с текущей позиции (см. исходный startSpeakingCurrent в
@@ -2106,6 +2115,7 @@ internal object ReaderEngine {
         val ch = (pos / 1_000_000L).toInt()
         val s = (pos % 1_000_000L).toInt()
         if (book?.chapters?.getOrNull(ch)?.sentences?.getOrNull(s) == null) return
+        val lostPos = fragmentPos
         chapterIdx = ch
         sentenceIdx = s
         fragmentPos = pos
@@ -2115,6 +2125,18 @@ internal object ReaderEngine {
         // предложения, и часть книги пропускалась. Разбор неверной длины фразы —
         // docs/HISTORY.md, 07.10.2026 (журнал 00:35).
         spokenUnits = spanAt(ch, s, first = pos == shortPhrasePos).coerceAtLeast(1)
+        // 28.11.2026: куски прежней фразы при подтягивании теряются — звук уже
+        // ушёл вперёд, вставить их назад нельзя. Само по себе это почти всегда
+        // симптом, что плеер ждал кусок, которого нет (см.
+        // `SpeechPlayer.speak`, правка числа кусков). Пишем в журнал ровно когда
+        // теряем: по этой строке видно, осталась ли проблема после правки.
+        if (pendingFragments.isNotEmpty()) {
+            Diag.log(
+                ctx, "sound",
+                "подтягивание к звуку: теряю непроговорённых кусков " +
+                    "${pendingFragments.size} у ${posLabel(lostPos)}"
+            )
+        }
         pendingFragments = emptyList()
         host?.onShowCurrent()
     }
