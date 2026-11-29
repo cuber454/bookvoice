@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
 import java.io.File
 
@@ -59,6 +60,8 @@ class FilePlayback(private val ctx: Context) {
     companion object {
         /** Сколько знаков текста показываем в журнале. */
         private const val BRIEF = 40
+        private const val FINISHED_BATCH = 16
+        private val whitespace = Regex("\\s+")
 
         /** Первые знаки фразы для журнала: по ним видно, ЧТО именно звучало.
          *  Зачем (30.09.2026, жалоба Сержа «фраза два раза прочиталась»): в
@@ -66,7 +69,7 @@ class FilePlayback(private val ctx: Context) {
          *  размера не различить — и не понять, книга повторила строку или мы
          *  прочитали её дважды. Пробелы и переводы строк сжимаем, хвост режем. */
         fun brief(text: String): String {
-            val one = text.replace(Regex("\\s+"), " ").trim()
+            val one = text.replace(whitespace, " ").trim()
             return if (one.length <= BRIEF) one else one.take(BRIEF) + "…"
         }
     }
@@ -96,6 +99,9 @@ class FilePlayback(private val ctx: Context) {
     /** Что играет сейчас и что уже отыграло — по этим числам считаем сигналы. */
     private var playingIndex = -1
     private var endedReported = false
+    private var initialIndex = -1
+    private var initialPositionMs = 0L
+    private val timelineWindow = Timeline.Window()
 
     fun setListener(l: Listener?) {
         listener = l
@@ -106,6 +112,16 @@ class FilePlayback(private val ctx: Context) {
     val positionMs: Long get() = exo?.currentPosition ?: 0L
 
     val currentIndex: Int get() = exo?.currentMediaItemIndex ?: -1
+    val currentItemId: Long? get() = items.getOrNull(currentIndex)?.id
+    val playbackSpeed: Float get() = speedFactor
+
+    fun startPositionMs(index: Int): Long = if (index == initialIndex) initialPositionMs else 0L
+
+    fun durationMs(index: Int): Long? {
+        val timeline = exo?.currentTimeline ?: return null
+        if (index !in 0 until timeline.windowCount) return null
+        return timeline.getWindow(index, timelineWindow).durationMs.takeIf { it != C.TIME_UNSET }
+    }
 
     /** Сколько фраз сейчас в списке. */
     val size: Int get() = items.size
@@ -118,8 +134,10 @@ class FilePlayback(private val ctx: Context) {
         items.addAll(list)
         endedReported = false
         playingIndex = -1
+        initialIndex = startIndex.coerceIn(0, items.lastIndex)
+        initialPositionMs = startPositionMs
         val p = player()
-        p.setMediaItems(mediaItems(items), startIndex.coerceIn(0, items.size - 1), startPositionMs)
+        p.setMediaItems(mediaItems(items), initialIndex, initialPositionMs)
         p.prepare()
         p.play()
         Diag.log(
@@ -166,6 +184,7 @@ class FilePlayback(private val ctx: Context) {
                 p.prepare()
             }
             ended -> {
+                endedReported = false
                 p.seekTo(firstNew, 0L)
                 p.playWhenReady = wasPlaying
                 p.prepare()
@@ -182,18 +201,15 @@ class FilePlayback(private val ctx: Context) {
      *  после неё. Неверные заготовки уходят, а звучащая продолжает играть.
      *
      *  29.09.2026 (жалоба Сержа «словил очередную глюк после кручения скорости»).
-     *  Раньше сюда приходил АБСОЛЮТНЫЙ индекс списка, а список по мере игры НЕ
-     *  укорачивается: отыгранные фразы в нём остаются. После двух десятков фраз
-     *  звучащая стояла уже на 20-м месте, и «оставить одну» выбрасывало хвост
-     *  начиная с ПЕРВОГО элемента — плеер терял и звучащую фразу, и очередь. В
-     *  журнале это рядом: «играю фразу 20/22» и «дописал фраз 1, всего 22» при
-     *  зеркале в три фразы. Теперь считаем от звучащей: её индекс берём у плеера. */
+     *  Индекс текущей фразы меняется, когда с начала списка убираются сыгранные.
+     *  Поэтому для расчёта берём актуальную позицию у ExoPlayer. */
     fun dropAhead(keepAhead: Int) {
         val p = exo ?: return
         val from = p.currentMediaItemIndex.coerceAtLeast(0) + 1 + keepAhead
         if (from >= items.size) return
-        p.removeMediaItems(from, items.size)
-        while (items.size > from) items.removeAt(items.size - 1)
+        val end = items.size
+        items.subList(from, end).clear()
+        p.removeMediaItems(from, end)
         Diag.log(ctx, "sound", "exo: впереди оставил $keepAhead фраз, в списке ${items.size}")
     }
 
@@ -259,10 +275,14 @@ class FilePlayback(private val ctx: Context) {
     }
 
     fun release() {
-        exo?.release()
+        val player = exo
         exo = null
+        listener = null
         items.clear()
         playingIndex = -1
+        endedReported = false
+        initialIndex = -1
+        player?.release()
     }
 
     // ---------------- Внутреннее ----------------
@@ -280,20 +300,21 @@ class FilePlayback(private val ctx: Context) {
         )
         p.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+                if (exo !== p || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
                 // Плеер сам перешёл к следующей фразе: предыдущая доиграла.
                 closePlaying("встык")
                 announceStarted()
+                discardFinished(p)
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) announceStarted()
+                if (exo === p && isPlaying) announceStarted()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
+                if (exo === p && playbackState == Player.STATE_ENDED) {
                     closePlaying("список кончился")
-                    if (!endedReported) {
+                    if (p.playbackState == Player.STATE_ENDED && !endedReported) {
                         endedReported = true
                         listener?.onAllEnded()
                     }
@@ -301,6 +322,7 @@ class FilePlayback(private val ctx: Context) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (exo !== p) return
                 val i = p.currentMediaItemIndex
                 val item = items.getOrNull(i)
                 Diag.log(ctx, "sound", "exo: не смог проиграть ${item?.file?.name ?: "?"}: ${error.message}")
@@ -310,6 +332,18 @@ class FilePlayback(private val ctx: Context) {
         exo = p
         Diag.log(ctx, "sound", "exo: плеер поднят (Media3 ExoPlayer)")
         return p
+    }
+
+    /** Доигравшие фразы уже отданы в кэш SpeechPlayer. Убираем их партиями,
+     *  чтобы длинное чтение не наращивало таймлайн и объекты MediaItem. */
+    private fun discardFinished(p: ExoPlayer) {
+        if (exo !== p) return
+        val count = p.currentMediaItemIndex
+        if (count < FINISHED_BATCH || playingIndex != count) return
+        items.subList(0, count).clear()
+        playingIndex = 0
+        initialIndex = if (initialIndex >= count) initialIndex - count else -1
+        p.removeMediaItems(0, count)
     }
 
     /** Фраза, которая играла, закончилась: сообщаем хозяину один раз. */

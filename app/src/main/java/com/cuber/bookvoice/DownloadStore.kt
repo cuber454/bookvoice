@@ -2,8 +2,10 @@ package com.cuber.bookvoice
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import java.io.File
 
 /**
@@ -34,20 +36,17 @@ object DownloadStore {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
-    fun write(ctx: Context, title: String, fmt: OpdsFormat, bytes: ByteArray): Placed =
-        write(ctx, title, fmt, bytes, null)
-
-    /** [sub] — подпапка внутри папки скачивания («Автор», «Автор — Серия»).
+    /** [sub] — подпапка внутри папки скачивания («Автор», «Автор/Серия»).
      *  Нужна пакетному скачиванию всей серии или автора (20.11.2026, просьба
      *  Сержа): сотни файлов плоским списком в папке разбирать невозможно, а
      *  полочный скан подпапки видит (ходит на пять уровней). null — пишем
-     *  прямо в папку, как раньше; старые вызовы не меняются. Не удалось
+     *  прямо в папку. Не удалось
      *  создать подпапку — пишем в корень: книга важнее порядка на диске. */
     fun write(
         ctx: Context,
         title: String,
         fmt: OpdsFormat,
-        bytes: ByteArray,
+        downloaded: File,
         sub: String?,
     ): Placed {
         // 20.11.2026 (Серж: «пускай всё в одну папку качается, в нашу для
@@ -56,7 +55,7 @@ object DownloadStore {
         val p = prefs(ctx)
         if (p.contains(OpdsPrefs.KEY_DL_DIR)) {
             Diag.log(ctx, "opds", "старая папка скачивания (${p.getString(OpdsPrefs.KEY_DL_DIR, "")}) убрана: качаем в папку книг")
-            p.edit().remove(OpdsPrefs.KEY_DL_DIR).apply()
+            p.edit { remove(OpdsPrefs.KEY_DL_DIR) }
         }
         val tree = p.getString(LibraryActivity.KEY_TREE, null)
         val base = safeName(title)
@@ -67,11 +66,30 @@ object DownloadStore {
         // (flibusta: fb2+zip, txt+zip, html+zip, rtf+zip — проверено на живом
         // OPDS: тип application/zip, имя у сервера «Название.fb2.zip»). Пишем
         // то, что внутри: файл должен быть тем, чем называется.
-        val (data, ext) = honestFile(ctx, fmt, bytes)
-        if (tree == null) return writeInternalTo(ctx, clean, base, ext, data)
+        val header = ByteArray(4)
+        val archived = fmt.ext !in zippedFormats &&
+            downloaded.inputStream().use { it.read(header) == header.size && BookParser.isZip(header) }
+        if (!archived) return place(ctx, tree, clean, base, fmt.ext, downloaded)
 
+        val extracted = File.createTempFile("opds-", ".unpacked", ctx.cacheDir)
         return try {
-            writeToTree(ctx, Uri.parse(tree), clean, base, ext, data)
+            val ext = BookParser.unpackBookFile(downloaded, extracted)
+            if (ext == null) {
+                Diag.log(ctx, "opds", "не удалось извлечь книгу из архива — сохраняю как .zip")
+                place(ctx, tree, clean, base, ".zip", downloaded)
+            } else {
+                Diag.log(ctx, "opds", "книга пришла архивом — распаковано ${extracted.length()} байт, $ext")
+                place(ctx, tree, clean, base, ext, extracted)
+            }
+        } finally {
+            extracted.delete()
+        }
+    }
+
+    private fun place(ctx: Context, tree: String?, clean: String?, base: String, ext: String, data: File): Placed {
+        if (tree == null) return writeInternalTo(ctx, clean, base, ext, data)
+        return try {
+            writeToTree(ctx, tree.toUri(), clean, base, ext, data)
         } catch (e: Exception) {
             // 0.3.47 (msg1165/1167): выбранная SAF-папка не умеет createDocument
             // (сторонние проводники вроде MixPlorer). Раньше каждая загрузка сюда
@@ -79,12 +97,10 @@ object DownloadStore {
             Diag.log(ctx, "opds", "SAF-папка не пишет (createDocument): ${e.message}")
             val real = runCatching {
                 if (!AllFiles.granted(ctx)) return@runCatching null
-                val dir = AllFiles.resolveDir(Uri.parse(tree)) ?: return@runCatching null
+                val dir = AllFiles.resolveDir(tree.toUri()) ?: return@runCatching null
                 val under = if (clean != null) File(dir, clean) else dir
                 if (!under.isDirectory) under.mkdirs()
-                val f = uniqueFile(under, base, ext)
-                f.writeBytes(data)
-                f
+                writeUniqueFile(under, base, ext, data)
             }.getOrNull()
             if (real != null) {
                 Diag.log(ctx, "opds", "записал реальным путём: ${real.absolutePath}")
@@ -106,13 +122,12 @@ object DownloadStore {
         sub: String?,
         base: String,
         ext: String,
-        bytes: ByteArray,
+        data: File,
     ): Placed {
         val root = File(ctx.filesDir, "books")
         val dir = if (sub != null) File(root, sub) else root
         dir.mkdirs()
-        val file = uniqueFile(dir, base, ext)
-        file.writeBytes(bytes)
+        val file = writeUniqueFile(dir, base, ext, data)
         return Placed(Uri.fromFile(file).toString(), file.name, fallback = false)
     }
 
@@ -122,9 +137,9 @@ object DownloadStore {
         sub: String?,
         base: String,
         ext: String,
-        bytes: ByteArray,
+        data: File,
     ): Placed {
-        var parent: Uri = tree
+        var parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         if (sub != null) {
             for (seg in sub.split("/").filter { it.isNotBlank() }) {
                 // Не вышло создать уровень — пишем в то, что есть выше: книга
@@ -135,9 +150,14 @@ object DownloadStore {
         val doc = DocumentsContract.createDocument(
             ctx.contentResolver, parent, mimeForExt(ext), base + ext,
         ) ?: throw OpdsException("не удалось создать файл в выбранной папке")
-        val out = ctx.contentResolver.openOutputStream(doc)
-            ?: throw OpdsException("не удалось записать файл в выбранную папку")
-        out.use { it.write(bytes) }
+        try {
+            val out = ctx.contentResolver.openOutputStream(doc)
+                ?: throw OpdsException("не удалось записать файл в выбранную папку")
+            out.use { sink -> data.inputStream().use { it.copyTo(sink) } }
+        } catch (e: Exception) {
+            runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, doc) }
+            throw e
+        }
         return Placed(doc.toString(), queryDisplayName(ctx, doc) ?: base + ext, fallback = false)
     }
 
@@ -145,20 +165,20 @@ object DownloadStore {
      *  сам tree-uri понимают некоторые провайдеры как корень) — существующая по
      *  имени или свежесозданная. null — не вышло. */
     private fun ensureChildDir(ctx: Context, tree: Uri, parent: Uri, name: String): Uri? {
-        val docId = dirDocId(ctx, tree, parent)
-        val probe = if (docId != null) DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId) else return null
+        val probe = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent))
         val found = runCatching {
             ctx.contentResolver.query(
                 probe,
                 arrayOf(
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                     DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    OpenableColumns.DISPLAY_NAME,
                 ),
                 null, null, null,
             )?.use { c ->
                 val iId = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val iMime = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val iName = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                val iName = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 while (c.moveToNext()) {
                     if (c.getString(iMime) != DocumentsContract.Document.MIME_TYPE_DIR) continue
                     val got = if (iName >= 0) c.getString(iName) else null
@@ -177,59 +197,13 @@ object DownloadStore {
         }.getOrNull()
     }
 
-    /** Document id папки внутри дерева: для tree-uri — её корень, для document-uri
-     *  — последний сегмент пути ([DocumentsContract.findDocumentPath], API 26+).
-     *  На старых Android вложенный уровень не найти — тогда пишем туда, где
-     *  достали: книга важнее порядка на диске. */
-    private fun dirDocId(ctx: Context, tree: Uri, parent: Uri): String? {
-        runCatching { DocumentsContract.getTreeDocumentId(parent) }.getOrNull()?.let { return it }
-        if (Build.VERSION.SDK_INT >= 26) {
-            // Path.getPath() рамework-версии — это Deque<String> document id'ов,
-            // последний = сам документ.
-            return runCatching {
-                DocumentsContract.findDocumentPath(ctx.contentResolver, parent)?.path?.lastOrNull()
-            }.getOrNull()
-        }
-        return null
-    }
-
     private fun queryDisplayName(ctx: Context, uri: Uri): String? = runCatching {
         ctx.contentResolver.query(
             uri,
-            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            arrayOf(OpenableColumns.DISPLAY_NAME),
             null, null, null,
         )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
     }.getOrNull()
-
-    /** Что сохранить и под каким расширением (0.4.69).
-     *
-     *  Каталог помечает упакованные ссылки «+zip», и файл приходит архивом с
-     *  книжным расширением. Разворачиваем один файл книги и сохраняем под его
-     *  собственным расширением. Не вышло (внутри не книга, архив битый, запись
-     *  больше потолка) — сохраняем как есть, но с честным `.zip`: читалка
-     *  открывает архив по содержимому, а имя больше не врёт.
-     *
-     *  Решаем по СОДЕРЖИМОМУ, а не по типу ссылки: архив — это первые байты PK,
-     *  как и везде у нас. Тип ссылки врёт и сам (flibusta отдаёт pdf как
-     *  application/pdf файлом, а fb2 и txt — архивом под тем же «application/
-     *  fb2+zip»/«txt+zip»), а содержимое не врёт никогда. */
-    fun honestFile(ctx: Context, fmt: OpdsFormat, bytes: ByteArray): Pair<ByteArray, String> {
-        if (fmt.ext in zippedFormats) return bytes to fmt.ext
-        if (!BookParser.isZip(bytes)) return bytes to fmt.ext
-        val inner = BookParser.unpackBookFile(bytes)
-        if (inner == null) {
-            Diag.log(
-                ctx, "opds",
-                "книга пришла архивом, а книги внутри нет (${bytes.size} байт) — сохраняю как .zip"
-            )
-            return bytes to ".zip"
-        }
-        Diag.log(
-            ctx, "opds",
-            "книга пришла архивом ${fmt.ext} — разворачиваю: ${bytes.size} → ${inner.first.size} байт, ${inner.second}"
-        )
-        return inner
-    }
 
     private fun mimeForExt(ext: String): String = when (ext.lowercase()) {
         ".epub" -> "application/epub+zip"
@@ -239,14 +213,20 @@ object DownloadStore {
         else -> "application/octet-stream"
     }
 
-    private fun uniqueFile(dir: File, base: String, ext: String): File {
-        var f = File(dir, base + ext)
+    private fun writeUniqueFile(dir: File, base: String, ext: String, source: File): File {
+        var target = File(dir, base + ext)
         var n = 1
-        while (f.exists()) {
-            f = File(dir, "$base ($n)$ext")
+        while (!target.createNewFile()) {
+            target = File(dir, "$base ($n)$ext")
             n++
         }
-        return f
+        try {
+            source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } }
+        } catch (e: Exception) {
+            target.delete()
+            throw e
+        }
+        return target
     }
 
     /** Имя файла из названия книги: буквы, цифры и безобидная пунктуация;

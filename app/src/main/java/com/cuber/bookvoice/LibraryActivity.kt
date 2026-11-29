@@ -27,7 +27,10 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.IntentCompat
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
+import androidx.core.view.isVisible
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.cuber.bookvoice.databinding.ActivityLibraryBinding
@@ -207,7 +210,8 @@ class LibraryActivity(private val act: SectionActivity) {
     // (openReader/addAndOpen/меню книги), чтобы поведение строки книги ни чем
     // не расходилось: файл, найденный менеджером, открывается ровно той же
     // дорогой, что строка полки.
-    private val browser by lazy { FileBrowser(act, this, binding.bookList, binding.tvEmpty) }
+    private val fileBrowser = lazy { FileBrowser(act, this, binding.bookList, binding.tvEmpty) }
+    private val browser by fileBrowser
 
     /** Вкладку «Файлы» только что открыли переключением (или при первом показе
      *  окна): при следующем refresh() менеджер сам войдёт в свою папку и
@@ -231,16 +235,14 @@ class LibraryActivity(private val act: SectionActivity) {
     /** Массовое добавление из менеджера (20.11.2026): завести файл в библиотеку
      *  ровно так же, как его заводит скан папки, — то же чтение метаданных, те же
      *  серия и аннотация. Дверь одна на скан и менеджер: второй копий правил
-     *  быть не должно. Вернёт false, если запись с таким адресом уже есть.
+     *  быть не должно. Возвращает подготовленную запись для общего пакета.
      *  Дубль по реальному пути (тот же файл под другим адресом) менеджер
      *  отсеивает сам ОДНИМ проходом по полке: проверять путь на каждом файле —
      *  квадрат по размеру библиотеки, три тысячи файлов стояли бы минутами. */
-    internal fun addFoundFileToShelf(uriStr: String, name: String): Boolean {
-        if (BookStore.byUri(act, uriStr) != null) return false
-        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
+    internal fun scanRecord(uri: Uri, name: String): BookRecord {
         val meta = if (needsBookMeta(name)) readMeta(uri, name) else null
-        BookStore.upsert(act, BookRecord(
-            uri = uriStr,
+        return BookRecord(
+            uri = uri.toString(),
             name = name,
             title = meta?.title?.takeIf { BookRecord.usableTitle(it) },
             author = meta?.author,
@@ -252,8 +254,7 @@ class LibraryActivity(private val act: SectionActivity) {
             series = if (meta != null && BookParser.canCarrySeries(name)) meta.series ?: "" else null,
             seriesNo = if (meta != null && BookParser.canCarrySeries(name)) meta.seriesNo else null,
             addedAt = System.currentTimeMillis(),
-        ))
-        return true
+        )
     }
 
     /** «Сделать эту папку папкой книг» из менеджера: системный выбор, открытый
@@ -384,7 +385,7 @@ class LibraryActivity(private val act: SectionActivity) {
         if (!dir.isDirectory) return
         val alive = HashSet<String>()
         BookStore.all(act).forEach { r ->
-            val u = runCatching { Uri.parse(r.uri) }.getOrNull()
+            val u = runCatching { r.uri.toUri() }.getOrNull()
             if (u?.scheme == "file") u.path?.let { alive.add(File(it).absolutePath) }
         }
         val now = System.currentTimeMillis()
@@ -496,7 +497,7 @@ class LibraryActivity(private val act: SectionActivity) {
         // выглядело бы тишиной (полка просто не видит новых книг). Проверка идёт
         // в фоне: это запрос к чужому провайдеру, на главном потоке он может
         // подвиснуть.
-        val treeNow = treeUri()?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val treeNow = treeUri()?.let { runCatching { it.toUri() }.getOrNull() }
         if (treeNow == null && ScanFolders.list(act).isNotEmpty()) {
             //Главной папки нет, но человек добавил свои для сканирования —
             //скан всё равно должен идти (20.11.2026).
@@ -695,7 +696,7 @@ class LibraryActivity(private val act: SectionActivity) {
         binding.bookList.postDelayed({
             for (i in 0 until binding.bookList.childCount) {
                 val c = binding.bookList.getChildAt(i)
-                if (c.visibility == View.VISIBLE && c.isFocusable) {
+                if (c.isVisible && c.isFocusable) {
                     TabNav.a11yFocus(c)
                     return@postDelayed
                 }
@@ -775,7 +776,7 @@ class LibraryActivity(private val act: SectionActivity) {
         binding.bookList.scrollToPosition(idx)
         binding.bookList.postDelayed({
             val v = binding.bookList.layoutManager?.findViewByPosition(idx)
-            if (v != null && v.visibility == View.VISIBLE && v.isFocusable) {
+            if (v != null && v.isVisible && v.isFocusable) {
                 Diag.log(act, "focus", "L1: ряд книги на месте, перенос НЕ шлю")
                 TabNav.observeFocusSettle(v)
             } else {
@@ -783,7 +784,7 @@ class LibraryActivity(private val act: SectionActivity) {
                 // повторяем поиск, прежде чем падать на первую книгу.
                 binding.bookList.postDelayed({
                     val v2 = binding.bookList.layoutManager?.findViewByPosition(idx)
-                    if (v2 != null && v2.visibility == View.VISIBLE && v2.isFocusable) {
+                    if (v2 != null && v2.isVisible && v2.isFocusable) {
                         Diag.log(act, "focus", "L1: ряд появился позже, перенос НЕ шлю")
                         TabNav.observeFocusSettle(v2)
                     } else {
@@ -798,6 +799,9 @@ class LibraryActivity(private val act: SectionActivity) {
     /** Хост закрывается (полный выход из приложения) — защита «активную вкладку
      *  нельзя скрыть» в Настройках отключается вместе с полкой. */
     fun dispose() {
+        if (fileBrowser.isInitialized()) browser.cancelListing()
+        swipeTracker?.recycle()
+        swipeTracker = null
         if (act.isFinishing) activeFilterMode = FILTER_ALL
     }
 
@@ -859,7 +863,7 @@ class LibraryActivity(private val act: SectionActivity) {
         currentTabModes = tabModesInOrder()
         if (filterMode !in currentTabModes) {
             filterMode = if (FILTER_ALL in currentTabModes) FILTER_ALL else currentTabModes.first()
-            prefs.edit().putInt(KEY_LIB_FILTER, filterMode).apply()
+            prefs.edit { putInt(KEY_LIB_FILTER, filterMode) }
         }
         // Что реально показывает полка — для защиты в Настройках (#97).
         activeFilterMode = filterMode
@@ -968,7 +972,7 @@ class LibraryActivity(private val act: SectionActivity) {
     private fun selectFilter(mode: Int) {
         val enteredFiles = mode == FILTER_FILES && filterMode != FILTER_FILES
         filterMode = mode
-        prefs.edit().putInt(KEY_LIB_FILTER, mode).apply()
+        prefs.edit { putInt(KEY_LIB_FILTER, mode) }
         activeFilterMode = mode
         applyFilterTabs()
         filterLabels.getOrNull(currentTabModes.indexOf(mode))?.announceForAccessibility(
@@ -1000,6 +1004,8 @@ class LibraryActivity(private val act: SectionActivity) {
         return true
     }
 
+    private var swipeTracker: VelocityTracker? = null
+
     /** Горизонтальный свайп по полке листает вкладки.
      *
      *  29.10.2026, уточнение Сержа: «свайпаю двумя пальцами вправо и влево — так же,
@@ -1013,12 +1019,13 @@ class LibraryActivity(private val act: SectionActivity) {
      *  по горизонтали дальше, чем по вертикали, скорость больше 300 точек в
      *  секунду. Вертикальные двухпальцевые свайпы (прокрутка полки) не трогаем. */
     private fun attachFilterSwipes() {
-        val vt = VelocityTracker.obtain()
+        swipeTracker = VelocityTracker.obtain()
         var downX = 0f
         var downY = 0f
         var multi = false
         var where = "полка"
         val listener = View.OnTouchListener { _, e ->
+            val vt = swipeTracker ?: return@OnTouchListener false
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.x
@@ -1204,6 +1211,7 @@ class LibraryActivity(private val act: SectionActivity) {
             filesJustEntered = false
             return
         }
+        if (fileBrowser.isInitialized()) browser.cancelListing()
         // Страховка: вкладку «Файлы» могли скрыть в Настройках, пока на ней
         // стояли (forgetActiveFilter) — к книжному списку возвращаем адаптер.
         if (binding.bookList.adapter !== adapter) applyListMode()
@@ -1491,7 +1499,7 @@ class LibraryActivity(private val act: SectionActivity) {
     private fun fileSizeBytes(rec: BookRecord): Long =
         fileSizeCache.getOrPut(rec.uri) {
             try {
-                val u = Uri.parse(rec.uri)
+                val u = rec.uri.toUri()
                 if (u.scheme == "file") {
                     File(u.path ?: "").takeIf { it.isFile }?.length() ?: 0L
                 } else {
@@ -1528,16 +1536,16 @@ class LibraryActivity(private val act: SectionActivity) {
         MaterialAlertDialogBuilder(act)
             .setTitle(getString(R.string.tab_sort_dialog, getString(LibraryActivity.tabLabelRes(mode))))
             .setSingleChoiceItems(opts.toTypedArray(), checked) { d, which ->
-                val ed = prefs.edit()
-                if (which == resetIdx) {
-                    ed.remove(LibraryActivity.tabSortKey(mode))
-                    if (mode == filterMode) sortMode = LibraryActivity.tabSort(prefs, mode)
-                } else {
-                    val s = SORT_CHOICES[which]
-                    ed.putInt(LibraryActivity.tabSortKey(mode), s)
-                    if (mode == filterMode) sortMode = s
+                prefs.edit {
+                    if (which == resetIdx) {
+                        remove(LibraryActivity.tabSortKey(mode))
+                        if (mode == filterMode) sortMode = LibraryActivity.tabSort(prefs, mode)
+                    } else {
+                        val s = SORT_CHOICES[which]
+                        putInt(LibraryActivity.tabSortKey(mode), s)
+                        if (mode == filterMode) sortMode = s
+                    }
                 }
-                ed.apply()
                 d.dismiss()
                 announceSortMode(mode)
                 if (mode == filterMode) refresh()
@@ -1556,7 +1564,7 @@ class LibraryActivity(private val act: SectionActivity) {
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.sort_dialog)
             .setSingleChoiceItems(opts, checked) { d, which ->
-                prefs.edit().putInt(KEY_SORT, SORT_CHOICES[which]).apply()
+                prefs.edit { putInt(KEY_SORT, SORT_CHOICES[which]) }
                 sortMode = LibraryActivity.tabSort(prefs, filterMode)
                 d.dismiss()
                 refresh()
@@ -1783,7 +1791,7 @@ class LibraryActivity(private val act: SectionActivity) {
             .setTitle(R.string.lib_view_title)
             .setSingleChoiceItems(opts, viewMode) { d, which ->
                 viewMode = which
-                prefs.edit().putInt(KEY_LIB_VIEW, viewMode).apply()
+                prefs.edit { putInt(KEY_LIB_VIEW, viewMode) }
                 d.dismiss()
                 applyViewMode()
                 refresh()
@@ -1898,7 +1906,7 @@ class LibraryActivity(private val act: SectionActivity) {
             "автобэкап не записался: папка копий не даёт запись (говорю вслух: $fresh)",
         )
         if (!fresh) return
-        prefs.edit().putLong(KEY_BACKUP_FAIL_TOLD, now).apply()
+        prefs.edit { putLong(KEY_BACKUP_FAIL_TOLD, now) }
         val msg = getString(R.string.backup_dir_unwritable)
         toast(msg)
         binding.tvTitle.announceForAccessibility(msg)
@@ -1947,7 +1955,7 @@ class LibraryActivity(private val act: SectionActivity) {
             "папка книг: доступ сохранён — " +
                 if (both) "чтение и запись" else "ТОЛЬКО ЧТЕНИЕ (удалять и писать не сможем)",
         )
-        prefs.edit().putString(KEY_TREE, tree.toString()).apply()
+        prefs.edit { putString(KEY_TREE, tree.toString()) }
         folderAskShown = false
         toast(getString(R.string.folder_added))
         rescanFolder()
@@ -2036,7 +2044,7 @@ class LibraryActivity(private val act: SectionActivity) {
      *  а содержимое SAF-папки копируем во временный файл кэша (провайдер не даёт
      *  pdfbox адрес на диске). Временный файл удаляет вызывающий. */
     private fun pdfFileFor(uri: String): File? {
-        val u = Uri.parse(uri)
+        val u = uri.toUri()
         if (u.scheme == "file") return File(u.path ?: return null).takeIf { it.isFile }
         val tmp = File(act.cacheDir, "title-${System.nanoTime()}.pdf")
         return try {
@@ -2193,11 +2201,11 @@ class LibraryActivity(private val act: SectionActivity) {
             )
             return emptyList()
         }
-        for (r in gone) {
-            BookStore.remove(act, r.uri)
+        val removed = BookStore.removeAll(act, gone.map { it.uri })
+        for (r in removed) {
             Diag.log(act, "shelf", "запись без файла убрана с полки: ${r.name}")
         }
-        return gone
+        return removed
     }
 
     /** Сказать словами об убранных записях: не больше трёх имён, дальше числом.
@@ -2235,13 +2243,13 @@ class LibraryActivity(private val act: SectionActivity) {
      *  человека). Файлы на диске не трогаем: книга вернётся на полку сканом
      *  папки, а место чтения — нет. */
     private fun removeDead(dead: List<BookRecord>) {
-        for (r in dead) {
-            BookStore.remove(act, r.uri)
+        val removed = BookStore.removeAll(act, dead.map { it.uri })
+        for (r in removed) {
             // Кэш разобранного текста под этим адресом — сирота (как при склейке).
-            BookCache.remove(act, Uri.parse(r.uri))
+            BookCache.remove(act, r.uri.toUri())
             Diag.log(act, "shelf", "запись без файла убрана вручную: ${r.name}")
         }
-        announceDeadRecords(dead)
+        if (removed.isNotEmpty()) announceDeadRecords(removed)
         refresh()
     }
 
@@ -2257,7 +2265,7 @@ class LibraryActivity(private val act: SectionActivity) {
         // такая запись может быть и единственной, а папка при этом недоступна.
         fixRecordNames()
         val treeStr = treeUri() ?: return ScanReport(0, 0)
-        val tree = Uri.parse(treeStr)
+        val tree = treeStr.toUri()
         val treeDocId = DocumentsContract.getTreeDocumentId(tree)
         val found = ArrayList<Pair<String, String>>() // (documentId, name)
         collectDocuments(tree, treeDocId, found, 0)
@@ -2288,6 +2296,9 @@ class LibraryActivity(private val act: SectionActivity) {
         // Папку книг в виде пути и её document id ищем один раз на весь скан:
         // по ним узнаём, за какой мёртвой записью тот же файл (см. ниже).
         val tp = treeResolver()
+        val knownPaths = if (tp == null) emptySet() else {
+            BookStore.all(act).mapNotNullTo(HashSet()) { diskPathOf(it.uri, tp) }
+        }
         val hidden = prefs.getStringSet(BookDelete.KEY_HIDDEN, null) ?: emptySet()
         val hiddenPaths = prefs.getStringSet(BookDelete.KEY_HIDDEN_PATHS, null) ?: emptySet()
         // Сколько раз каждое имя встречается в папке: по имени чиним адрес только
@@ -2297,7 +2308,7 @@ class LibraryActivity(private val act: SectionActivity) {
             val k = n.lowercase(Locale.ROOT)
             nameCounts[k] = (nameCounts[k] ?: 0) + 1
         }
-        var added = 0
+        val newBooks = ArrayList<BookRecord>()
         var repaired = 0
         // Сколько документов скан не тронул из-за метки удаления (см. ниже).
         var skippedHidden = 0
@@ -2360,7 +2371,7 @@ class LibraryActivity(private val act: SectionActivity) {
                         upd = upd.copy(series = m.series ?: "", seriesNo = m.seriesNo)
                     }
                 }
-                if (upd != existing) BookStore.upsert(act, upd)
+                if (upd != existing) BookStore.updateIfUnchanged(act, existing, upd)
                 continue
             }
             // Файлы, которые владелец удалил из библиотеки, авто-скан не
@@ -2385,10 +2396,9 @@ class LibraryActivity(private val act: SectionActivity) {
                 tp,
                 (nameCounts[name.lowercase(Locale.ROOT)] ?: 0) == 1,
             )
-            if (twin != null) {
-                BookStore.changeUri(act, twin.uri, twin.copy(uri = u, name = name))
+            if (twin != null && BookStore.changeUri(act, twin.uri, twin.copy(uri = u, name = name))) {
                 // Разобранный текст лежал под старым адресом — запись осиротела.
-                BookCache.remove(act, Uri.parse(twin.uri))
+                BookCache.remove(act, twin.uri.toUri())
                 repaired++
                 Diag.log(
                     act, "shelf",
@@ -2399,33 +2409,15 @@ class LibraryActivity(private val act: SectionActivity) {
             // msg1345/1346: файл уже есть в библиотеке по file://-адресу (скачан
             // из каталога в эту же папку) — content://-копия скана не нужна.
             // Прячем документ, чтобы скан больше его не встречал, и не добавляем.
-            if (skipScannedTwin(u, name)) continue
-            val meta = if (needsBookMeta(name)) readMeta(uri, name) else null
-            BookStore.upsert(act, BookRecord(
-                uri = u,
-                name = name,
-                title = meta?.title,
-                author = meta?.author,
-                // Файл уже прочитан ради названия — заодно сохраняем аннотацию.
-                // У fb2/архивов "" означает «прочитан, аннотации нет».
-                annotation = if (meta != null && canHaveFileAnnotation(name)) {
-                    meta.annotation ?: ""
-                } else {
-                    null
-                },
-                // msg6042: серия (только у fb2-подобных). Файл уже прочитан ради
-                // названия — отдельного чтения здесь не нужно; "" = проверено,
-                // серии нет.
-                series = if (meta != null && BookParser.canCarrySeries(name)) {
-                    meta.series ?: ""
-                } else {
-                    null
-                },
-                seriesNo = if (meta != null && BookParser.canCarrySeries(name)) meta.seriesNo else null,
-                addedAt = System.currentTimeMillis(),
-            ))
-            added++
+            val path = tp?.let { diskPathOf(u, it) }
+            if (path != null && path in knownPaths) {
+                hideFromScan(u)
+                Diag.log(act, "lib", "книга уже есть по другому адресу, скан пропустил: $name")
+                continue
+            }
+            newBooks.add(scanRecord(uri, name))
         }
+        val added = BookStore.addNew(act, newBooks)
         if (repaired > 0) {
             Diag.log(act, "shelf", "адресов книг починено при скане: $repaired")
         }
@@ -2456,7 +2448,7 @@ class LibraryActivity(private val act: SectionActivity) {
      *  такая метка нам ничего не говорит, а путь после неё — говорит. null —
      *  по адресу пути не понять (тогда скан сравнивает по имени файла). */
     private fun shelfRelPath(uriStr: String, tp: BookDelete.TreePaths): String? {
-        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return null
+        val uri = runCatching { uriStr.toUri() }.getOrNull() ?: return null
         return try {
             when (uri.scheme) {
                 "file" -> uri.path?.let { relUnder(tp.dir.canonicalPath, it) }
@@ -2613,7 +2605,7 @@ class LibraryActivity(private val act: SectionActivity) {
         }
         Diag.log(act, "shelf", "скан по диску ($label): книжных файлов ${files.size}")
         val hiddenPaths = prefs.getStringSet(BookDelete.KEY_HIDDEN_PATHS, null) ?: emptySet()
-        var added = 0
+        val newBooks = ArrayList<BookRecord>()
         var skippedHidden = 0
         var skippedTwin = 0
         for (f in files) {
@@ -2627,29 +2619,11 @@ class LibraryActivity(private val act: SectionActivity) {
                 skippedHidden++
                 continue
             }
-            val u = Uri.fromFile(f).toString()
-            if (BookStore.byUri(act, u) != null) continue
-            val meta = if (needsBookMeta(f.name)) readMeta(Uri.fromFile(f), f.name) else null
-            BookStore.upsert(act, BookRecord(
-                uri = u,
-                name = f.name,
-                title = meta?.title,
-                author = meta?.author,
-                annotation = if (meta != null && canHaveFileAnnotation(f.name)) {
-                    meta.annotation ?: ""
-                } else {
-                    null
-                },
-                series = if (meta != null && BookParser.canCarrySeries(f.name)) {
-                    meta.series ?: ""
-                } else {
-                    null
-                },
-                seriesNo = if (meta != null && BookParser.canCarrySeries(f.name)) meta.seriesNo else null,
-                addedAt = System.currentTimeMillis(),
-            ))
-            added++
+            val uri = Uri.fromFile(f)
+            if (BookStore.byUri(act, uri.toString()) != null) continue
+            newBooks.add(scanRecord(uri, f.name))
         }
+        val added = BookStore.addNew(act, newBooks)
         Diag.log(
             act, "shelf",
             "скан по диску ($label): добавил $added, по метке пропустил $skippedHidden, " +
@@ -2684,7 +2658,7 @@ class LibraryActivity(private val act: SectionActivity) {
         val knownPaths = HashSet<String>()
         for (r in BookStore.all(act)) {
             val p = if (r.uri.startsWith("file://")) {
-                runCatching { File(Uri.parse(r.uri).path ?: "").canonicalPath }.getOrNull()
+                runCatching { File(r.uri.toUri().path ?: "").canonicalPath }.getOrNull()
             } else {
                 tp?.let { BookDelete.diskPathOf(r.uri, it) }
             }
@@ -2718,7 +2692,7 @@ class LibraryActivity(private val act: SectionActivity) {
             var changed = false
             if (!rec.name.contains('.')) {
                 val tail = runCatching {
-                    Uri.decode(Uri.parse(rec.uri).lastPathSegment ?: "")
+                    Uri.decode(rec.uri.toUri().lastPathSegment ?: "")
                 }.getOrNull().orEmpty()
                 if (tail.contains('.') && tail != rec.name) {
                     rec = rec.copy(name = tail)
@@ -2737,7 +2711,7 @@ class LibraryActivity(private val act: SectionActivity) {
             val noTitle = rec.customTitle.isNullOrBlank() &&
                 (rec.title == null || !BookRecord.usableTitle(rec.title))
             if (noTitle && healed < TITLE_HEAL_MAX) {
-                val uri = runCatching { Uri.parse(rec.uri) }.getOrNull()
+                val uri = runCatching { rec.uri.toUri() }.getOrNull()
                 val meta = if (uri != null) readMeta(uri, rec.name) else null
                 val t = meta?.title?.takeIf { BookRecord.usableTitle(it) }
                 if (t != null) {
@@ -2832,7 +2806,7 @@ class LibraryActivity(private val act: SectionActivity) {
             )
             return
         }
-        val tree = treeUri()?.let { Uri.parse(it) }
+        val tree = treeUri()?.let { it.toUri() }
         // Книга уже в библиотеке (в папке книг или в памяти приложения) — читаем
         // её на месте: копировать нечего.
         if (LibraryImport.inside(act, uri, tree)) {
@@ -2870,7 +2844,7 @@ class LibraryActivity(private val act: SectionActivity) {
         if (importBusy) return
         importBusy = true
         toast(getString(R.string.external_copying))
-        val tree = treeUri()?.let { Uri.parse(it) }
+        val tree = treeUri()?.let { it.toUri() }
         Thread {
             val res = runCatching { LibraryImport.import(act, uri, tree, name) }
             act.runOnUiThread {
@@ -2930,9 +2904,8 @@ class LibraryActivity(private val act: SectionActivity) {
         val dead = BookStore.all(act).firstOrNull {
             it.name.equals(clean, ignoreCase = true) && !BookStore.openable(act, it.uri)
         }
-        if (dead != null) {
-            runCatching { BookCache.remove(act, Uri.parse(dead.uri)) }
-            BookStore.changeUri(act, dead.uri, dead.copy(uri = u))
+        if (dead != null && BookStore.changeUri(act, dead.uri, dead.copy(uri = u))) {
+            runCatching { BookCache.remove(act, dead.uri.toUri()) }
             Diag.log(act, "shelf", "адрес книги переписан (прежний был мёртв): ${dead.name}")
             Vibra.confirm(act)
             openReader(dead.copy(uri = u))
@@ -3163,7 +3136,7 @@ class LibraryActivity(private val act: SectionActivity) {
      *  провайдера расширены, а на путь, которого в них всё равно нет, есть
      *  запасной ход: копия в свой кэш. Падать тут больше нечем. */
     private fun shareBook(rec: BookRecord) {
-        val uri = runCatching { Uri.parse(rec.uri) }.getOrNull() ?: return
+        val uri = runCatching { rec.uri.toUri() }.getOrNull() ?: return
         val shareUri = if (uri.scheme == "content") {
             uri
         } else {
@@ -3364,7 +3337,7 @@ class LibraryActivity(private val act: SectionActivity) {
             val loading = makeRow(getString(R.string.book_info_annotation_loading), muted = true)
             loading.setPadding(0, dp(14), 0, dp(4))
             content.addView(loading)
-            val uri = runCatching { Uri.parse(rec.uri) }.getOrNull()
+            val uri = runCatching { rec.uri.toUri() }.getOrNull()
             Thread {
                 val meta = if (uri != null) readMeta(uri, rec.name) else null
                 val found = meta?.annotation?.takeIf { it.isNotBlank() }
@@ -3492,7 +3465,7 @@ class LibraryActivity(private val act: SectionActivity) {
      *  «файл не стирается, книга возвращается на полку». */
     private fun folderWritable(): Boolean {
         val treeStr = treeUri() ?: return true
-        val tree = runCatching { Uri.parse(treeStr) }.getOrNull() ?: return true
+        val tree = runCatching { treeStr.toUri() }.getOrNull() ?: return true
         return contentResolver.persistedUriPermissions.any {
             it.uri == tree && it.isWritePermission
         }
@@ -3570,7 +3543,7 @@ class LibraryActivity(private val act: SectionActivity) {
      *  он не вернёт. Файл стереть не вышло — не прячем: скрывать то, что лежит на
      *  диске, и есть та ошибка, из-за которой книги пропадали с полки. */
     private fun removeDupFile(uriStr: String) {
-        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return
+        val uri = runCatching { uriStr.toUri() }.getOrNull() ?: return
         val deleted = try {
             when (uri.scheme) {
                 "file" -> uri.path?.let { File(it).delete() } ?: false
@@ -3607,7 +3580,7 @@ class LibraryActivity(private val act: SectionActivity) {
      *  видно, один файл лежит в библиотеке под двумя адресами или это две разные
      *  книги с одинаковым названием (msg4348). */
     private fun uriTail(uriStr: String): String {
-        val u = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return "?"
+        val u = runCatching { uriStr.toUri() }.getOrNull() ?: return "?"
         return "${u.scheme}:…/" + (u.lastPathSegment ?: "?").takeLast(40)
     }
 
@@ -3649,7 +3622,7 @@ class LibraryActivity(private val act: SectionActivity) {
             for (r in g) if (r.uri != best.uri) {
                 BookStore.remove(act, r.uri)
                 // msg3081+: кэш, разобранный под удаляемым адресом, — сирота.
-                BookCache.remove(act, Uri.parse(r.uri))
+                BookCache.remove(act, r.uri.toUri())
                 hideFromScan(r.uri)
                 removed++
             }
@@ -3658,21 +3631,6 @@ class LibraryActivity(private val act: SectionActivity) {
             Diag.log(act, "lib", "склеены дубли одной книги (тот же файл): $removed")
         }
         return BookStore.all(act)
-    }
-
-    /** При скане: файл уже в библиотеке по другому адресу (file:// скачивания) —
-     *  content://-документ не добавляем, а прячем, чтобы скан не встречал его
-     *  снова. Возвращает true, если документ надо пропустить. */
-    private fun skipScannedTwin(contentUri: String, name: String): Boolean {
-        val tp = treeResolver() ?: return false
-        val contentPath = diskPathOf(contentUri, tp) ?: return false
-        val hasTwin = BookStore.all(act).any { r ->
-            r.uri != contentUri && diskPathOf(r.uri, tp) == contentPath
-        }
-        if (!hasTwin) return false
-        hideFromScan(contentUri)
-        Diag.log(act, "lib", "книга уже есть по file://-адресу, скан пропустил: $name")
-        return true
     }
 
     companion object {
@@ -3809,10 +3767,10 @@ class LibraryActivity(private val act: SectionActivity) {
 
         /** Записать порядок и скрытые вкладки (экран «Вкладки библиотеки»). */
         internal fun saveTabs(prefs: SharedPreferences, order: List<Int>, hidden: Set<Int>) {
-            prefs.edit()
-                .putString(KEY_TABS_ORDER, order.joinToString(","))
-                .putStringSet(KEY_TABS_HIDDEN, hidden.map { it.toString() }.toSet())
-                .apply()
+            prefs.edit {
+                putString(KEY_TABS_ORDER, order.joinToString(","))
+                putStringSet(KEY_TABS_HIDDEN, hidden.map { it.toString() }.toSet())
+            }
         }
 
         private const val MAX_SCAN_DEPTH = 5
@@ -3863,7 +3821,7 @@ class LibraryActivity(private val act: SectionActivity) {
          *  прежде это запрещалось, и «Прочитанное» нельзя было убрать. Теперь
          *  прячем, а полка открывается на «Все» — не ищет спрятанную вкладку. */
         internal fun forgetActiveFilter(prefs: SharedPreferences) {
-            prefs.edit().putInt(KEY_LIB_FILTER, FILTER_ALL).apply()
+            prefs.edit { putInt(KEY_LIB_FILTER, FILTER_ALL) }
             activeFilterMode = FILTER_ALL
         }
     }

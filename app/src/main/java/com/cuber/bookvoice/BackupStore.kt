@@ -1,8 +1,11 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -10,7 +13,7 @@ import java.io.File
 /**
  * Резервная копия и восстановление (#100). Файл .bvbak — JSON из двух блоков,
  * каждый выбирается галочками и при создании, и при восстановлении:
- *  - «settings» — все настройки программы (prefs "reader", кроме закладок);
+ *  - «settings» — настройки программы без закладок и данных входа;
  *  - «library» + «bookmarks» + «quotes» — книги с прогрессом, закладки, цитаты.
  * Файлы книг в копию НЕ входят — после восстановления книги сопоставляются с
  * файлами по имени при сканировании/открытии; прямой адрес скачивания
@@ -27,6 +30,8 @@ object BackupStore {
     const val AUTO_OFF = "off"
 
     private const val FILE_PREFIX = "BookVoice"
+    private val generatedBackupName =
+        Regex("""BookVoice_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}(?:(?: \(\d+\))?\.bvbak(?:\.json)?|\.bvbak \(\d+\)\.json)""")
 
     /** Частота → миллисекунды периода. */
     fun autoPeriodMs(mode: String): Long? = when (mode) {
@@ -40,7 +45,7 @@ object BackupStore {
         prefs(context).getLong(KEY_LAST, 0L)
 
     fun recordBackupTime(context: Context) {
-        prefs(context).edit().putLong(KEY_LAST, System.currentTimeMillis()).apply()
+        prefs(context).edit { putLong(KEY_LAST, System.currentTimeMillis()) }
     }
 
     // ——— Создание ———
@@ -69,10 +74,15 @@ object BackupStore {
 
     /** Настройки списком записей {k, type, v} — тип сохраняется, чтобы
      *  восстановление вызвало правильный putString/putInt/… */
+    private fun isBackupSetting(key: String): Boolean =
+        !key.startsWith(BookmarkStore.PREFIX) &&
+            !OpdsAuth.isLegacyCredentialKey(key) && !YandexDisk.isAccountKey(key) &&
+            !GoogleDrive.isAccountKey(key)
+
     private fun settingsEntries(context: Context): JSONArray {
         val arr = JSONArray()
         prefs(context).all.forEach { (k, v) ->
-            if (!k.startsWith("bookmarks_")) {
+            if (isBackupSetting(k)) {
                 val e = JSONObject().put("k", k)
                 when (v) {
                     is String -> e.put("type", "string").put("v", v)
@@ -80,6 +90,7 @@ object BackupStore {
                     is Long -> e.put("type", "long").put("v", v)
                     is Float -> e.put("type", "float").put("v", v.toDouble())
                     is Boolean -> e.put("type", "bool").put("v", v)
+                    is Set<*> -> e.put("type", "strings").put("v", JSONArray(v.toList()))
                     else -> return@forEach
                 }
                 arr.put(e)
@@ -92,7 +103,7 @@ object BackupStore {
     private fun bookmarkBlock(context: Context): JSONObject {
         val out = JSONObject()
         prefs(context).all.forEach { (k, v) ->
-            if (k.startsWith("bookmarks_") && v is String) {
+            if (k.startsWith(BookmarkStore.PREFIX) && v is String) {
                 runCatching { out.put(k, JSONArray(v)) }
             }
         }
@@ -102,13 +113,14 @@ object BackupStore {
     // ——— Разбор и восстановление ———
 
     /** Разобранная копия (для диалога «что внутри»). */
-    data class BackupFile(
+    class BackupFile internal constructor(
         val createdAt: Long,
         val hasSettings: Boolean,
         val hasBooks: Boolean,
         val bookCount: Int,
         val bookmarkCount: Int,
         val quoteCount: Int,
+        internal val root: JSONObject,
     )
 
     data class RestoreResult(
@@ -117,149 +129,141 @@ object BackupStore {
         val quotesAdded: Int,
     )
 
-    fun parse(context: Context, bytes: ByteArray): BackupFile? = runCatching {
+    fun parse(bytes: ByteArray): BackupFile? = runCatching {
         val o = JSONObject(String(bytes, Charsets.UTF_8))
         if (o.optString("kind") != "bvbak") return null
-        val bm = o.optJSONObject("bookmarks")
+        val settings = if (o.has("settings")) o.getJSONArray("settings") else null
+        val books = if (o.has("library")) o.getJSONArray("library") else null
+        val bm = if (o.has("bookmarks")) o.getJSONObject("bookmarks") else null
+        val quotes = if (o.has("quotes")) o.getJSONArray("quotes") else null
+        if (settings == null && books == null) return null
         val bmCount = bm?.let { b ->
             var n = 0
-            b.keys().forEach { k -> n += (b.optJSONArray(k)?.length() ?: 0) }
+            b.keys().forEach { k -> n += b.getJSONArray(k).length() }
             n
         } ?: 0
         BackupFile(
             createdAt = o.optLong("createdAt"),
-            hasSettings = o.has("settings"),
-            hasBooks = o.has("library"),
-            bookCount = o.optJSONArray("library")?.length() ?: 0,
+            hasSettings = settings != null,
+            hasBooks = books != null,
+            bookCount = books?.length() ?: 0,
             bookmarkCount = bmCount,
-            quoteCount = o.optJSONArray("quotes")?.length() ?: 0,
+            quoteCount = quotes?.length() ?: 0,
+            root = o,
         )
     }.getOrNull()
 
-    /** Применяет выбранные блоки. Настройки перезаписываются; книги/закладки/
-     *  цитаты сливаются (MERGE): у тех же файлов прогресс обновляется, лишнее
-     *  не стирается. Возвращает счётчики для голосового отчёта. */
-    fun restore(context: Context, bytes: ByteArray,
+    /** Сначала проверяет все блоки, затем сохраняет изменения по хранилищам. */
+    @Synchronized
+    fun restore(context: Context, backup: BackupFile,
                 includeSettings: Boolean, includeBooks: Boolean): RestoreResult? = runCatching {
-        val o = JSONObject(String(bytes, Charsets.UTF_8))
-        if (o.optString("kind") != "bvbak") return null
-
-        if (includeSettings) {
-            val e = prefs(context).edit()
-            val arr = o.optJSONArray("settings") ?: JSONArray()
-            for (i in 0 until arr.length()) {
-                val en = arr.getJSONObject(i)
-                val k = en.getString("k")
-                if (k.startsWith("bookmarks_")) continue
-                when (en.optString("type")) {
-                    "string" -> e.putString(k, en.optString("v"))
-                    "int" -> e.putInt(k, en.optInt("v"))
-                    "long" -> e.putLong(k, en.optLong("v"))
-                    "float" -> e.putFloat(k, en.optDouble("v").toFloat())
-                    "bool" -> e.putBoolean(k, en.optBoolean("v"))
-                }
-            }
-            e.apply()
+        val root = backup.root
+        val settings = if (includeSettings && backup.hasSettings) {
+            readSettings(context, root.getJSONArray("settings"))
+        } else null
+        val books = if (includeBooks && backup.hasBooks) root.getJSONArray("library") else JSONArray()
+        val records = List(books.length()) { BookRecord.fromJson(books.getJSONObject(it)) }
+        val bookmarks = LinkedHashMap<String, List<Bookmark>>()
+        val block = if (includeBooks) root.optJSONObject("bookmarks") else null
+        block?.keys()?.forEach { key ->
+            require(key.startsWith(BookmarkStore.PREFIX))
+            bookmarks[key.removePrefix(BookmarkStore.PREFIX)] = BookmarkStore.decode(block.getJSONArray(key))
+        }
+        val quotes = if (includeBooks) root.optJSONArray("quotes") else null
+        val incoming = if (quotes == null) emptyList() else {
+            List(quotes.length()) { Quote.fromJson(quotes.getJSONObject(it)) }
         }
 
+        val uriMap = HashMap<String, String>()
         var added = 0
         var updated = 0
-        var quotesAdded = 0
-
-        if (includeBooks) {
-            // oldUri → uri, под которым книга реально живёт после merge.
-            val uriMap = HashMap<String, String>()
-
-            val lib = o.optJSONArray("library")
-            if (lib != null) {
-                for (i in 0 until lib.length()) {
-                    val brec = BookRecord.fromJson(lib.getJSONObject(i))
-                    val sameUri = BookStore.byUri(context, brec.uri)
-                    if (sameUri != null) {
-                        uriMap[brec.uri] = brec.uri
-                    } else {
-                        // Книга из копии с тем же именем файла и НЕ открытая локально
-                        // (напр. после переустановки) — принять её прогресс на свою запись.
-                        val nameMatch = BookStore.all(context)
-                            .firstOrNull { it.name == brec.name && it.lastOpenedAt == 0L }
-                        if (nameMatch != null) {
-                            BookStore.upsert(context, nameMatch.copy(
-                                title = brec.title ?: nameMatch.title,
-                                author = brec.author ?: nameMatch.author,
-                                annotation = brec.annotation ?: nameMatch.annotation,
-                                sourceUrl = brec.sourceUrl ?: nameMatch.sourceUrl,
-                                status = brec.status,
-                                chapter = brec.chapter,
-                                sentence = brec.sentence,
-                                readPct = brec.readPct,
-                                voiceEngine = brec.voiceEngine,
-                                voice = brec.voice,
-                                voiceSpeed = brec.voiceSpeed,
-                            ))
-                            uriMap[brec.uri] = nameMatch.uri
-                            updated++
-                        } else {
-                            BookStore.upsert(context, brec)
-                            uriMap[brec.uri] = brec.uri
-                            added++
-                        }
-                    }
+        if (records.isNotEmpty() && !BookStore.updateRecords(context) { current ->
+                val byUri = current.associateByTo(LinkedHashMap()) { it.uri }
+                val byName = current.groupBy { it.name }
+                val incomingNameCounts = records.groupingBy { it.name }.eachCount()
+                for (saved in records) {
+                    val sameName = byName[saved.name]?.singleOrNull()
+                    val local = byUri[saved.uri] ?: sameName?.takeIf {
+                        incomingNameCounts[saved.name] == 1 && compatibleBook(it, saved)
+                    }?.let { byUri[it.uri] }
+                    val result = if (local == null) saved else mergeRecord(local, saved)
+                    byUri[result.uri] = result
+                    uriMap[saved.uri] = result.uri
+                    if (local == null) added++ else if (result != local) updated++
                 }
-            }
+                byUri.values.toList()
+            }) return null
 
-            // Закладки: переносим на реальные uri и сливаем по месту (ch/s).
-            val bmBlock = o.optJSONObject("bookmarks")
-            if (bmBlock != null) {
-                val e = prefs(context).edit()
-                bmBlock.keys().forEach { oldKey ->
-                    val srcArr = bmBlock.optJSONArray(oldKey) ?: return@forEach
-                    val oldUri = oldKey.removePrefix("bookmarks_")
-                    val newUri = uriMap[oldUri] ?: oldUri
-                    val newKey = "bookmarks_$newUri"
-                    val dst = runCatching {
-                        val raw = prefs(context).getString(newKey, null)
-                        if (raw.isNullOrEmpty() || raw == "[]") null
-                        else JSONArray(raw)
-                    }.getOrNull() ?: JSONArray()
-                    for (i in 0 until srcArr.length()) {
-                        val bo = srcArr.getJSONObject(i)
-                        val ch = bo.optInt("ch")
-                        val s = bo.optInt("s")
-                        var dup = false
-                        for (j in 0 until dst.length()) {
-                            val d = dst.getJSONObject(j)
-                            if (d.optInt("ch") == ch && d.optInt("s") == s) { dup = true; break }
-                        }
-                        if (!dup) dst.put(bo)
-                    }
-                    e.putString(newKey, dst.toString())
-                }
-                e.apply()
-            }
-
-            // Цитаты: объединение по id + перенос uri сопоставленных книг.
-            val qArr = o.optJSONArray("quotes")
-            if (qArr != null) {
-                val existing = QuoteStore.all(context).map { it.id }.toHashSet()
-                val toAdd = ArrayList<Quote>()
-                for (i in 0 until qArr.length()) {
-                    val q = Quote.fromJson(qArr.getJSONObject(i))
-                    if (q.id in existing) continue
-                    existing.add(q.id)
-                    toAdd.add(q.copy(uri = uriMap[q.uri] ?: q.uri))
-                    quotesAdded++
-                }
-                if (toAdd.isNotEmpty()) QuoteStore.replaceAll(context, QuoteStore.all(context) + toAdd)
-            }
+        val quotesAdded = QuoteStore.addNew(context, incoming.map { quote ->
+            quote.copy(uri = uriMap[quote.uri] ?: quote.uri)
+        }) ?: return null
+        val remappedBookmarks = LinkedHashMap<String, MutableList<Bookmark>>()
+        bookmarks.forEach { (uri, marks) ->
+            remappedBookmarks.getOrPut(uriMap[uri] ?: uri) { ArrayList() }.addAll(marks)
         }
-
+        BookmarkStore.merge(context, remappedBookmarks)
+        settings?.apply()
         RestoreResult(added, updated, quotesAdded)
     }.getOrNull()
+
+    private fun readSettings(context: Context, array: JSONArray): SharedPreferences.Editor {
+        val edit = prefs(context).edit()
+        for (i in 0 until array.length()) {
+            val entry = array.getJSONObject(i)
+            val key = entry.getString("k")
+            if (!isBackupSetting(key)) continue
+            when (entry.getString("type")) {
+                "string" -> edit.putString(key, entry.getString("v"))
+                "int" -> edit.putInt(key, entry.getInt("v"))
+                "long" -> edit.putLong(key, entry.getLong("v"))
+                "float" -> edit.putFloat(key, entry.getDouble("v").toFloat().also { require(it.isFinite()) })
+                "bool" -> edit.putBoolean(key, entry.getBoolean("v"))
+                "strings" -> {
+                    val values = entry.getJSONArray("v")
+                    edit.putStringSet(key, (0 until values.length()).mapTo(LinkedHashSet()) { values.getString(it) })
+                }
+            }
+        }
+        return edit
+    }
+
+    private fun compatibleBook(local: BookRecord, saved: BookRecord): Boolean =
+        listOf(local.sourceUrl to saved.sourceUrl, local.title to saved.title, local.author to saved.author)
+            .all { (a, b) -> a == null || b == null || a.equals(b, ignoreCase = true) }
+
+    private fun mergeRecord(local: BookRecord, saved: BookRecord): BookRecord {
+        val useSaved = saved.lastOpenedAt > local.lastOpenedAt ||
+            (local.lastOpenedAt == 0L && local.status == BookRecord.STATUS_NEW &&
+                (saved.status != BookRecord.STATUS_NEW || saved.chapter != 0 ||
+                    saved.sentence != 0 || saved.readPct != 0))
+        val reading = if (useSaved) saved else local
+        val voice = if (local.voiceEngine != null || local.voice != null || local.voiceSpeed != null) local else saved
+        return local.copy(
+            title = local.title ?: saved.title,
+            author = local.author ?: saved.author,
+            annotation = local.annotation ?: saved.annotation,
+            sourceUrl = local.sourceUrl ?: saved.sourceUrl,
+            voiceEngine = voice.voiceEngine,
+            voice = voice.voice,
+            voiceSpeed = voice.voiceSpeed,
+            lastOpenedAt = reading.lastOpenedAt,
+            status = reading.status,
+            chapter = reading.chapter,
+            sentence = reading.sentence,
+            readPct = reading.readPct,
+            favorite = if (local.lastOpenedAt == 0L && saved.lastOpenedAt == 0L) {
+                local.favorite || saved.favorite
+            } else reading.favorite,
+            customTitle = local.customTitle ?: saved.customTitle,
+            series = local.series ?: saved.series,
+            seriesNo = local.seriesNo ?: saved.seriesNo,
+        )
+    }
 
     // ——— Папка для копий (SAF-tree), автобэкап ———
 
     fun dirUri(context: Context): Uri? =
-        prefs(context).getString(KEY_DIR, null)?.let { Uri.parse(it) }
+        prefs(context).getString(KEY_DIR, null)?.toUri()
 
     /** Создаёт в выбранной папке файл копии и возвращает его content-uri
      *  (им можно шериться). null — папка не выбрана или запись не удалась.
@@ -275,20 +279,30 @@ object BackupStore {
             // запись в выбранную папку (отозвано, provider отказал), он кидает
             // SecurityException/IllegalArgumentException — автобэкап не должен
             // из-за этого ронять приложение.
+            val resolver = context.contentResolver
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
             val doc = DocumentsContract.createDocument(
-                context.contentResolver, tree, "application/json", name
+                resolver, parent, "application/json", name
             ) ?: return@runCatching null
-            context.contentResolver.openOutputStream(doc)?.use { it.write(bytes) }
-            pruneOld(context, keep = 3)
+            try {
+                val out = resolver.openOutputStream(doc) ?: error("папка не дала поток для копии")
+                out.use { it.write(bytes) }
+            } catch (e: Exception) {
+                deleteDoc(context, doc)
+                throw e
+            }
             doc
         }.getOrNull()
-        if (saf != null) return saf
+        if (saf != null) {
+            pruneOld(context, tree, saf, keep = 3)
+            return saf
+        }
         // 2) Реальный путь (All-files): MixPlorer и т.п. не умеют createDocument,
         //    но выбранная папка лежит на диске — пишем File, как сам проводник.
         return runCatching {
             val f = AllFiles.writeViaRealPath(context, tree, name, bytes)
                 ?: return@runCatching null
-            pruneReal(context, keep = 3)
+            pruneReal(f, keep = 3)
             Uri.fromFile(f)
         }.getOrNull()
     }
@@ -299,25 +313,22 @@ object BackupStore {
         return "${FILE_PREFIX}_${fmt.format(java.util.Date(ts))}.bvbak"
     }
 
-    /** Оставляет последние [keep] файлов BookVoice_* в папке, остальные удаляет. */
-    private fun pruneOld(context: Context, keep: Int) {
-        val tree = dirUri(context) ?: return
+    /** Хранит только последние резервные копии с именами, которые создаёт BookVoice. */
+    private fun pruneOld(context: Context, tree: Uri, saved: Uri, keep: Int) {
         val list = listFiles(context, tree) ?: return
-        if (list.size <= keep) return
-        list.sortedByDescending { it.lastModified }
-            .drop(keep)
+        list.filter { it.uri != saved }.sortedByDescending { it.lastModified }
+            .drop(keep - 1)
             .forEach { deleteDoc(context, it.uri) }
     }
 
     /** Подчистка старых копий реальным путём — для папок, где SAF не умеет даже
      *  список/удаление (MixPlorer и т.п.); зовётся после записи реальным путём. */
-    private fun pruneReal(context: Context, keep: Int) {
-        val tree = dirUri(context) ?: return
-        val dir = AllFiles.resolveDir(tree) ?: return
-        val files = dir.listFiles { f -> f.isFile && f.name.startsWith(FILE_PREFIX) } ?: return
-        if (files.size <= keep) return
+    private fun pruneReal(saved: File, keep: Int) {
+        val files = saved.parentFile?.listFiles { f ->
+            f.isFile && f != saved && generatedBackupName.matches(f.name)
+        } ?: return
         files.sortedByDescending { it.lastModified() }
-            .drop(keep)
+            .drop(keep - 1)
             .forEach { it.delete() }
     }
 
@@ -335,13 +346,16 @@ object BackupStore {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
             ),
             null, null, null,
         )?.use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(0) ?: continue
                 val name = c.getString(1) ?: ""
-                if (!name.startsWith(FILE_PREFIX)) continue
+                if (!generatedBackupName.matches(name) ||
+                    c.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR
+                ) continue
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
                 out.add(DocEntry(docUri, name, c.getLong(2)))
             }

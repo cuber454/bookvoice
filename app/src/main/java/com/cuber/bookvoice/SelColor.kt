@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 
 /**
  * Цвет подсветки ЧИТАЕМОЙ фразы (30.10.2026, просьба Сержа и тестера).
@@ -53,7 +54,7 @@ object SelColor {
     }
 
     fun set(ctx: Context, value: String) {
-        prefs(ctx).edit().putString(KEY, value).apply()
+        prefs(ctx).edit { putString(KEY, value) }
     }
 
     /** Цвет фона подсветки читаемой фразы. Синий — ТЁМНО-синий: 30.10.2026 Серж

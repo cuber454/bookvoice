@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 import java.io.File
 
 /**
@@ -46,7 +47,7 @@ object ScanFolders {
         val p = prefs(c)
         val set = (p.getStringSet(KEY, null) ?: emptySet()).toMutableSet()
         if (!set.add(path)) return false
-        p.edit().putStringSet(KEY, set).apply()
+        p.edit { putStringSet(KEY, set) }
         Diag.log(c, "shelf", "папка для сканирования добавлена: $path")
         return true
     }
@@ -55,7 +56,7 @@ object ScanFolders {
         val p = prefs(c)
         val set = (p.getStringSet(KEY, null) ?: emptySet()).toMutableSet()
         if (!set.remove(path)) return false
-        p.edit().putStringSet(KEY, set).apply()
+        p.edit { putStringSet(KEY, set) }
         Diag.log(c, "shelf", "папка для сканирования убрана: $path")
         return true
     }

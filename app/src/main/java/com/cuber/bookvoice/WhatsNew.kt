@@ -3,6 +3,7 @@ package com.cuber.bookvoice
 import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /**
@@ -254,14 +255,21 @@ object WhatsNew {
         if (p.contains(KEY_SEEN)) return
         if (p.all.isNotEmpty()) return // приложение уже работало — это обновление
         val code = currentCode(c)
-        p.edit().putInt(KEY_SEEN, code).putString(KEY_SEEN_SIG, sig(c, code)).apply()
+        markSeen(p, code, sig(code))
         Diag.log(c, "whatsnew", "первый запуск после установки: запомнил версию $code")
     }
 
     /** Подпись «этот набор пунктов уже видели»: код выпуска + число пунктов.
      *  Так окно выходит один раз на НОВЫЙ набор, даже если versionCode не менялся
      *  (пробы), и не выходит повторно на том же. */
-    private fun sig(c: Context, code: Int): String = "$code:${NOTES[code]?.size ?: 0}"
+    private fun sig(code: Int): String = "$code:${NOTES[code]?.size ?: 0}"
+
+    private fun markSeen(p: SharedPreferences, code: Int, signature: String) {
+        p.edit {
+            putInt(KEY_SEEN, code)
+            putString(KEY_SEEN_SIG, signature)
+        }
+    }
 
     /** Пункты всех выпусков новее [seen] и не новее [cur]. */
     private fun notesBetween(seen: Int, cur: Int): List<Int> =
@@ -276,17 +284,18 @@ object WhatsNew {
      */
     fun showOnLaunch(act: Activity, onClosed: (Boolean) -> Unit): Boolean {
         val cur = currentCode(act)
-        val seen = prefs(act).getInt(KEY_SEEN, 0)
+        val preferences = prefs(act)
+        val seen = preferences.getInt(KEY_SEEN, 0)
         // 24.10.2026: подпись набора пунктов. Код версии у проб не меняется, и без
         // подписи добавленные в том же выпуске пункты не показались бы никому
         // (просьба Сержа: «чтобы тестеры прочитали и поняли, что происходит»).
-        val sig = sig(act, cur)
-        val seenSig = prefs(act).getString(KEY_SEEN_SIG, null)
+        val sig = sig(cur)
+        val seenSig = preferences.getString(KEY_SEEN_SIG, null)
         if (cur == seen && seenSig == sig) return false
         if (cur < seen) {
             // Откат на более старую версию: молча перезаписываем, иначе после
             // возврата на новую окошко показалось бы второй раз.
-            prefs(act).edit().putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig).apply()
+            markSeen(preferences, cur, sig)
             Diag.log(act, "whatsnew", "версия старше виденной ($cur < $seen) — молча перезаписал")
             return false
         }
@@ -306,14 +315,14 @@ object WhatsNew {
             .map { act.getString(it) }
         if (texts.isEmpty()) {
             // Выпуск без новостей — отмечаем, чтобы не проверять его каждый запуск.
-            prefs(act).edit().putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig).apply()
+            markSeen(preferences, cur, sig)
             Diag.log(act, "whatsnew", "новостей на $cur нет — просто отметил")
             return false
         }
         if (act.isFinishing || act.isDestroyed) return false
         // Помечаем ДО показа: окошко одноразовое, а показанное дважды хуже
         // пропущенного (человек не поймёт, почему оно вернулось).
-        prefs(act).edit().putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig).apply()
+        markSeen(preferences, cur, sig)
         Diag.log(act, "whatsnew", "показываю «Что нового» ($seen → $cur, подпись $sig), пунктов ${texts.size}")
         show(act, texts, onClosed)
         return true

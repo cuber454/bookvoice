@@ -3,6 +3,7 @@ package com.cuber.bookvoice
 import android.content.Intent
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.core.content.edit
 import com.cuber.bookvoice.databinding.ActivitySleepBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
@@ -74,8 +75,8 @@ class SleepTimerSettingsActivity : RowsActivity() {
     }
 
     override fun disposeSection() {
-        // Окно закрылось — проверки больше никуда не докладывают.
         ReaderEngine.sleepTestListener = null
+        stopRunningTest()
     }
 
     override fun resumeSection(arrival: Boolean) {
@@ -102,12 +103,6 @@ class SleepTimerSettingsActivity : RowsActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // Проверку не бросаем «висеть»: ушли из окна — она больше не нужна.
-        stopRunningTest()
-        // Слушателя снимаем и здесь: [disposeSection] зовётся только при
-        // isFinishing, а при смене конфигурации движок держал бы ссылку на
-        // погибшее окно.
-        ReaderEngine.sleepTestListener = null
         if (isFinishing) LibraryActivity.suppressNextAutoOpen = true
     }
 
@@ -279,7 +274,7 @@ class SleepTimerSettingsActivity : RowsActivity() {
         val list = SleepTimerPrefs.EXTEND_CHOICES
         val cur = SleepTimerPrefs.extendMinutes(this)
         val next = list[(list.indexOf(cur) + 1) % list.size]
-        SleepTimerPrefs.prefs(this).edit().putInt(SleepTimerPrefs.KEY_EXTEND, next).apply()
+        SleepTimerPrefs.prefs(this).edit { putInt(SleepTimerPrefs.KEY_EXTEND, next) }
         Diag.log(this, "sleep", "настройки таймера: продление ${extendWord(next)}")
         rowWithTag(TAG_EXTEND)?.let {
             updateRow(
@@ -292,7 +287,7 @@ class SleepTimerSettingsActivity : RowsActivity() {
 
     private fun cycleSense() {
         val next = (SleepTimerPrefs.sense(this) + 1) % 3
-        SleepTimerPrefs.prefs(this).edit().putInt(SleepTimerPrefs.KEY_SENSE, next).apply()
+        SleepTimerPrefs.prefs(this).edit { putInt(SleepTimerPrefs.KEY_SENSE, next) }
         Diag.log(this, "sleep", "настройки таймера: чувствительность $next")
         rowWithTag(TAG_SENSE)?.let {
             updateRow(
@@ -305,7 +300,7 @@ class SleepTimerSettingsActivity : RowsActivity() {
 
     private fun cycleVibra() {
         val next = (SleepTimerPrefs.vibraLevel(this) + 1) % 3
-        SleepTimerPrefs.prefs(this).edit().putInt(SleepTimerPrefs.KEY_VIBRA, next).apply()
+        SleepTimerPrefs.prefs(this).edit { putInt(SleepTimerPrefs.KEY_VIBRA, next) }
         Diag.log(this, "sleep", "настройки таймера: сила вибрации $next")
         // Сначала даём почувствовать выбранную силу, следом называем её вслух:
         // вибрация мгновенная, а голос только начинает говорить — так «сильная»

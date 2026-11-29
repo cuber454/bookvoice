@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
+import androidx.core.net.toUri
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
 
@@ -24,6 +25,8 @@ import java.io.File
  *  когда он не вышел — реальный путь, а за ним внутренняя память приложения.
  */
 object AllFiles {
+
+    private val volumeId = Regex("[a-zA-Z0-9_-]+")
 
     /** Есть ли полный доступ к файлам. До Android 11 scoped storage нет —
      *  считаем, что доступ есть (SAF там и так пишет в любое место). */
@@ -45,11 +48,11 @@ object AllFiles {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val attempts = listOf(
             "страница доступа приложения" to Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-                .setData(Uri.parse("package:${context.packageName}")),
+                .setData("package:${context.packageName}".toUri()),
             "общий список «Доступ ко всем файлам»" to
                 Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
             "страница приложения в настройках" to Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                .setData(Uri.parse("package:${context.packageName}")),
+                .setData("package:${context.packageName}".toUri()),
         )
         for ((what, intent) in attempts) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -73,14 +76,17 @@ object AllFiles {
             val colon = doc.indexOf(':')
             if (colon <= 0) return null
             val volume = doc.substring(0, colon)
-            var rel = doc.substring(colon + 1)
+            if (!volume.matches(volumeId)) return null
+            val rel = doc.substring(colon + 1)
             val root = when {
                 volume == "primary" -> Environment.getExternalStorageDirectory()
                 else -> File("/storage/$volume")
             }
             if (!root.isDirectory) return null
-            if (rel.contains("%")) rel = android.net.Uri.decode(rel)
-            if (rel.isEmpty()) root else File(root, rel)
+            val realRoot = root.canonicalFile
+            File(realRoot, rel).canonicalFile.takeIf {
+                it == realRoot || it.path.startsWith(realRoot.path + File.separator)
+            }
         } catch (_: Exception) {
             null
         }
@@ -107,11 +113,7 @@ object AllFiles {
         val dir = resolveDir(tree) ?: return false
         return try {
             if (!dir.isDirectory) dir.mkdirs()
-            val f = File(dir, "BookVoice_probe")
-            f.writeBytes(byteArrayOf(1))
-            val ok = f.exists()
-            f.delete()
-            ok
+            File.createTempFile("BookVoice_probe_", ".tmp", dir).delete()
         } catch (_: Exception) {
             false
         }

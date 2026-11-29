@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import java.io.File
+import java.io.InputStream
 import java.util.Locale
 
 /**
@@ -41,15 +42,7 @@ object LibraryImport {
             val dir = booksTree?.let { AllFiles.resolveDir(it) } ?: return false
             return p.startsWith(dir.absolutePath + File.separator)
         }
-        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return false
-        val treeId = booksTree?.let {
-            runCatching { DocumentsContract.getTreeDocumentId(it) }.getOrNull()
-        } ?: return false
-        // 07.11.2026: сравниваем по границе пути, а не по голому префиксу.
-        // «primary:BooksOld/книга.fb2» начинается с «primary:Books», но лежит НЕ в
-        // выбранной папке — по префиксу такая книга считалась «уже в библиотеке» и
-        // оставалась на полке чужой ссылкой (см. [throughTree]).
-        return docId == treeId || docId.startsWith("$treeId/")
+        return booksTree != null && throughTree(uri, booksTree) != null
     }
 
     /** Адрес, который НЕ умрёт вместе с чужим грантом: тот же документ, но
@@ -69,9 +62,10 @@ object LibraryImport {
      *  записи, поэтому сомнение решается в её пользу. */
     fun throughTree(uri: Uri, tree: Uri): Uri? = runCatching {
         if (uri.authority != tree.authority) return@runCatching null
-        // Ссылка уже адресована деревом — она и так живёт на гранте дерева.
-        if (DocumentsContract.isTreeUri(uri)) return@runCatching uri
         val docId = DocumentsContract.getDocumentId(uri)
+        val root = DocumentsContract.getTreeDocumentId(tree)
+        val prefix = if (root.endsWith(':')) root else "$root/"
+        if (docId != root && !docId.startsWith(prefix)) return@runCatching null
         DocumentsContract.buildDocumentUriUsingTree(tree, docId)
     }.getOrNull()
 
@@ -84,7 +78,14 @@ object LibraryImport {
         s = s.substringAfterLast(':').trim()
         s = s.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
         if (s.isEmpty() || s == "." || s == "..") s = "book"
-        return s.take(120)
+        val dot = s.lastIndexOf('.')
+        val ext = if (dot > 0 && s.length - dot <= 12) s.substring(dot) else ""
+        var base = s.dropLast(ext.length).take(120 - ext.length).trimEnd()
+        base = base.dropLastWhile { it.isHighSurrogate() }
+        while ((base + ext).toByteArray(Charsets.UTF_8).size > 240) {
+            base = base.dropLast(1).dropLastWhile { it.isHighSurrogate() }
+        }
+        return base.ifBlank { "book" } + ext
     }
 
     /** Забрать книгу в библиотеку. [booksTree] — выбранная папка книг (может не
@@ -93,9 +94,6 @@ object LibraryImport {
     fun import(context: Context, uri: Uri, booksTree: Uri?, rawName: String): Placed {
         val name = cleanName(rawName)
         if (booksTree == null) return copyInternal(context, uri, name)
-        val base = name.substringBeforeLast('.', name)
-        val ext = name.substringAfterLast('.', "")
-
         // 1) Штатный SAF — так пишет большинство папок, включая папку книг.
         val bySaf = runCatching { copyToTree(context, uri, booksTree, name) }.getOrNull()
         if (bySaf != null) return bySaf
@@ -104,10 +102,7 @@ object LibraryImport {
         if (!AllFiles.granted(context)) throw NeedAccess()
         val dir = AllFiles.resolveDir(booksTree) ?: throw NeedAccess()
         if (!dir.isDirectory) dir.mkdirs()
-        val file = uniqueFile(dir, base, ext)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            file.outputStream().use { out -> input.copyTo(out) }
-        } ?: error("провайдер не дал файл")
+        val file = copyToDirectory(context, uri, dir, name)
         Diag.log(
             context, "lib",
             "книга снаружи забрана в папку книг: ${file.name} (${file.length()} Б)",
@@ -120,10 +115,7 @@ object LibraryImport {
     fun copyInternal(context: Context, uri: Uri, rawName: String): Placed {
         val name = cleanName(rawName)
         val dir = File(context.filesDir, "books").apply { mkdirs() }
-        val file = uniqueFile(dir, name.substringBeforeLast('.', name), name.substringAfterLast('.', ""))
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            file.outputStream().use { out -> input.copyTo(out) }
-        } ?: error("провайдер не дал файл")
+        val file = copyToDirectory(context, uri, dir, name)
         Diag.log(
             context, "lib",
             "книга снаружи забрана в память приложения: ${file.name} (${file.length()} Б)",
@@ -131,25 +123,37 @@ object LibraryImport {
         return Placed(Uri.fromFile(file), file.name, false)
     }
 
-    /** Файл уже с таким именем — не перетираем: добавляем номер впереди. */
-    private fun uniqueFile(dir: File, base: String, ext: String): File {
-        val suffix = if (ext.isEmpty()) "" else ".$ext"
-        var f = File(dir, base + suffix)
+    /** Если имя уже занято, резервируем следующее через createNewFile. */
+    private fun copyToDirectory(context: Context, uri: Uri, dir: File, name: String): File {
+        var f = File(dir, name)
         var n = 1
-        while (f.exists()) {
-            f = File(dir, "$n-$base$suffix")
+        while (!f.createNewFile()) {
+            f = File(dir, "$n-$name")
             n++
+        }
+        try {
+            val input = context.contentResolver.openInputStream(uri) ?: error("провайдер не дал файл")
+            input.use { source -> f.outputStream().use { source.copyTo(it) } }
+        } catch (e: Exception) {
+            f.delete()
+            throw e
         }
         return f
     }
 
     private fun copyToTree(context: Context, uri: Uri, tree: Uri, name: String): Placed {
-        // Файл с таким именем уже лежит в папке книг — не плодим копию: считаем,
-        // что книга уже забрана (30.09.2026). Иначе повторное открытие той же
-        // книги из проводника оставляло бы в папке «Книга (1).fb2».
-        findInTree(context, tree, name)?.let { return Placed(it, name, true) }
+        var candidate = name
+        var number = 1
+        while (true) {
+            val existing = findInTree(context, tree, candidate) ?: break
+            if (sameContents(context, uri, existing)) return Placed(existing, candidate, true)
+            // Суффикс « (n)» полка использует для старых дублей скачивания.
+            candidate = "$number-$name"
+            number++
+        }
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         val doc = DocumentsContract.createDocument(
-            context.contentResolver, tree, mimeFor(name), name,
+            context.contentResolver, parent, mimeFor(name), candidate,
         ) ?: error("папка не создала документ")
         try {
             context.contentResolver.openOutputStream(doc)?.use { out ->
@@ -162,8 +166,38 @@ object LibraryImport {
             runCatching { DocumentsContract.deleteDocument(context.contentResolver, doc) }
             throw e
         }
-        Diag.log(context, "lib", "книга снаружи забрана в папку книг (SAF): $name")
-        return Placed(doc, queryName(context, doc) ?: name, true)
+        Diag.log(context, "lib", "книга снаружи забрана в папку книг (SAF): $candidate")
+        return Placed(doc, queryName(context, doc) ?: candidate, true)
+    }
+
+    /** Повторный импорт того же содержимого использует готовую копию. */
+    private fun sameContents(context: Context, source: Uri, existing: Uri): Boolean = runCatching {
+        val resolver = context.contentResolver
+        val a = resolver.openInputStream(source) ?: return@runCatching false
+        a.use {
+            val b = resolver.openInputStream(existing) ?: return@runCatching false
+            b.use {
+                val left = ByteArray(16 * 1024)
+                val right = ByteArray(left.size)
+                var size: Int
+                do {
+                    size = readChunk(a, left)
+                    if (size != readChunk(b, right)) return@runCatching false
+                    for (i in 0 until size) if (left[i] != right[i]) return@runCatching false
+                } while (size == left.size)
+                true
+            }
+        }
+    }.getOrDefault(false)
+
+    private fun readChunk(input: InputStream, buffer: ByteArray): Int {
+        var filled = 0
+        while (filled < buffer.size) {
+            val read = input.read(buffer, filled, buffer.size - filled)
+            if (read <= 0) break
+            filled += read
+        }
+        return filled
     }
 
     /** Документ с таким именем прямо в папке книг (поиск только в корне дерева:
@@ -175,11 +209,12 @@ object LibraryImport {
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
         )
         context.contentResolver.query(kids, projection, null, null, null)?.use { c ->
             while (c.moveToNext()) {
                 val n = c.getString(1) ?: continue
-                if (n.equals(name, ignoreCase = true)) {
+                if (n.equals(name, ignoreCase = true) && c.getString(2) != DocumentsContract.Document.MIME_TYPE_DIR) {
                     return@use DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
                 }
             }
@@ -187,7 +222,8 @@ object LibraryImport {
         }
     }.getOrNull()
 
-    private fun queryName(context: Context, uri: Uri): String? = runCatching {        context.contentResolver.query(
+    private fun queryName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(
             uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
         )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
     }.getOrNull()

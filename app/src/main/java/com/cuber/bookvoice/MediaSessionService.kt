@@ -42,6 +42,7 @@ import com.google.common.util.concurrent.ListenableFuture
  * Озвучка (TTS) остаётся в [MainActivity]; сюда приходят только команды,
  * которые сервис передаёт через [listener].
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MediaSessionService : Service() {
 
     /** Сессия Media3 (29.09.2026, часть 5): система сама спрашивает состояние у
@@ -188,7 +189,8 @@ class MediaSessionService : Service() {
             })
             .setCustomLayout(
                 listOf(
-                    CommandButton.Builder(android.R.drawable.ic_menu_close_clear_cancel)
+                    CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+                        .setCustomIconResId(android.R.drawable.ic_menu_close_clear_cancel)
                         .setDisplayName("Выход")
                         .setSessionCommand(exitCommand)
                         .build()
@@ -342,14 +344,7 @@ class MediaSessionService : Service() {
     /** Убрать карточку и погасить службу — без убийства процесса: место чтения
      *  и настройки дописываются на диск асинхронно (prefs.apply). */
     private fun dropCardAndStop() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 24) {
-                stopForeground(Service.STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
-        }
+        runCatching { stopForeground(Service.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 

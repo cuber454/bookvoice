@@ -56,11 +56,6 @@ object FaceDownPause {
     @Volatile
     private var screenOff = false
 
-    /** Паузу поставили МЫ: только её мы и снимаем. Пауза человека (кнопкой,
-     *  гарнитурой) остаётся паузой, сколько бы раз телефон ни переворачивали. */
-    @Volatile
-    private var pausedByUs = false
-
     private var ctx: Context? = null
 
     private var registered = false
@@ -91,8 +86,8 @@ object FaceDownPause {
                     stopSensor()
                     // Экран зажгли — пауза «по перевороту» теряет смысл и
                     // становится обычной паузой: дальше человек сам решает.
-                    if (pausedByUs) {
-                        pausedByUs = false
+                    if (ReaderEngine.pausedByFaceDown) {
+                        ReaderEngine.clearFaceDownPause()
                         Diag.log(c, "power", "экран загорелся — пауза по перевороту больше не наша")
                     }
                     // Сторож больше не нужен: чтение стоит чужой паузой, ждать
@@ -107,6 +102,7 @@ object FaceDownPause {
 
     private val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
+            if (!listening || !screenOff) return
             val c = ctx ?: return
             val z = e.values[2]
             val now = SystemClock.elapsedRealtime()
@@ -122,12 +118,9 @@ object FaceDownPause {
             if (z < -FLIP_Z) {
                 faceUpSince = 0L
                 if (faceDownSince == 0L) faceDownSince = now
-                if (now - faceDownSince >= FLIP_HOLD_MS && !pausedByUs) {
-                    if (ReaderEngine.playing) {
-                        pausedByUs = true
-                        Diag.log(c, "power", "экран вниз, экран погашен — чтение встало")
-                        ReaderEngine.pausePlayback(keepFocus = true, byFaceDown = true)
-                    }
+                if (now - faceDownSince >= FLIP_HOLD_MS && ReaderEngine.playing) {
+                    Diag.log(c, "power", "экран вниз, экран погашен — чтение встало")
+                    ReaderEngine.pausePlayback(keepFocus = true, byFaceDown = true)
                 }
                 return
             }
@@ -135,9 +128,9 @@ object FaceDownPause {
             faceDownSince = 0L
             if (z > FLIP_Z) {
                 if (faceUpSince == 0L) faceUpSince = now
-                if (now - faceUpSince >= FLIP_HOLD_MS && pausedByUs) {
-                    pausedByUs = false
+                if (now - faceUpSince >= FLIP_HOLD_MS && ReaderEngine.pausedByFaceDown) {
                     ReaderEngine.resumeIfPausedByFaceDown()
+                    apply()
                 }
             } else {
                 // Телефон на боку — не считаем ни тем, ни другим.
@@ -152,9 +145,6 @@ object FaceDownPause {
     fun start(c: Context) {
         ctx = c.applicationContext
         reading = true
-        // Чтение пошло — ждать переворота вверх больше нечего: продолжение уже
-        // случилось (или человек нажал «читать» сам).
-        pausedByUs = false
         apply()
     }
 
@@ -165,10 +155,8 @@ object FaceDownPause {
      *  продолжение придёт именно от него — перевернут экраном вверх. Поэтому
      *  отличаем нашу паузу от чужой по флагу движка: чужая (кнопкой, гарнитурой)
      *  снимает сторожа, наша — остаётся ждать. */
-    fun stop(c: Context) {
-        ctx = c.applicationContext
+    fun stop() {
         reading = false
-        if (!ReaderEngine.pausedByFaceDown) pausedByUs = false
         apply()
     }
 
@@ -179,10 +167,9 @@ object FaceDownPause {
 
     private fun apply() {
         val c = ctx ?: return
-        // Сторож нужен и когда чтение уже стоит НАШЕЙ паузой: ждём переворота
-        // вверх, чтобы продолжить. Чужая пауза (кнопкой, концом книги) сюда не
-        // попадает — там pausedByUs снят в [stop].
-        val want = (reading || pausedByUs) && enabled(c)
+        val enabled = enabled(c)
+        if (!enabled) ReaderEngine.clearFaceDownPause()
+        val want = (reading || ReaderEngine.pausedByFaceDown) && enabled
         if (want == registered) return
         if (!want) {
             // Отписка из собственного onReceive безопасна: объект приёмника жив,
@@ -245,7 +232,6 @@ object FaceDownPause {
     /** Что стоит в настройках. Читаем prefs сами: экран настроек пишет туда же,
      *  а движку про эту галочку знать незачем (как у сторожа экрана). */
     private fun enabled(c: Context): Boolean = runCatching {
-        c.getSharedPreferences("reader", Context.MODE_PRIVATE)
-            .getBoolean(MainActivity.KEY_PAUSE_FACE_DOWN, false)
+        ReadingPowerPrefs.pauseFaceDown(c)
     }.getOrDefault(false)
 }

@@ -2,7 +2,6 @@ package com.cuber.bookvoice
 
 import android.content.ContentValues
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
@@ -13,7 +12,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.net.toUri
 import com.cuber.bookvoice.databinding.ActivityQuotesBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.Locale
@@ -380,7 +381,7 @@ class QuotesActivity : AppCompatActivity() {
     }
 
     private fun fileExists(u: String): Boolean {
-        val uri = runCatching { Uri.parse(u) }.getOrNull() ?: return false
+        val uri = runCatching { u.toUri() }.getOrNull() ?: return false
         return try {
             if (uri.scheme == "file") {
                 uri.path?.let { java.io.File(it).exists() } ?: false
@@ -407,7 +408,10 @@ class QuotesActivity : AppCompatActivity() {
     }
 
     private fun removeQuote(q: Quote) {
-        QuoteStore.remove(this, q.id)
+        if (!QuoteStore.remove(this, q.id)) {
+            toast(getString(R.string.quotes_write_fail))
+            return
+        }
         quotes = QuoteStore.all(this)
         if (selectedIds.contains(q.id)) selectedIds.remove(q.id)
         // Убрали открытую на просмотр цитату — вернуться к списку.
@@ -511,6 +515,7 @@ class QuotesActivity : AppCompatActivity() {
     }
 
     /** Android 10+: файл в Downloads/BookVoice через MediaStore, без диалога. */
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun writeToDownloads(fileName: String, text: String): Boolean = runCatching {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -520,10 +525,16 @@ class QuotesActivity : AppCompatActivity() {
         }
         val resolver = contentResolver
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
-        resolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-        resolver.update(uri, done, null, null)
-        true
+        var published = false
+        try {
+            val output = resolver.openOutputStream(uri) ?: return false
+            output.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            published = resolver.update(uri, done, null, null) > 0
+            published
+        } finally {
+            if (!published) runCatching { resolver.delete(uri, null, null) }
+        }
     }.getOrElse { false }
 
     // ---------------- Служебное ----------------

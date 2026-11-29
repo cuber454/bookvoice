@@ -140,8 +140,8 @@ abstract class SectionActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        disposeSection()
         super.onDestroy()
-        if (isFinishing) disposeSection()
     }
 
     /** «Назад» в корне окна-секции. Окно-дом (Библиотека) сворачивает задачу на
@@ -173,7 +173,7 @@ abstract class SectionActivity : AppCompatActivity() {
     /** «Назад» на странице. True — обработано (окно дальше не пускает). */
     abstract fun onSectionBackKey(): Boolean
 
-    /** Окно закрывается (полный выход из приложения) — страница снимает свои
+    /** Окно уничтожается — страница снимает свои
      *  защиты. По умолчанию нечего снимать; полка и каталог переопределяют. */
     open fun disposeSection() {}
 }

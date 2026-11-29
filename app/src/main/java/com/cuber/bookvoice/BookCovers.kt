@@ -14,6 +14,9 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.LruCache
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
+import androidx.core.net.toUri
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.rendering.ImageType
@@ -96,9 +99,7 @@ internal class BookCovers(
          *  единицы миллисекунд; всё, что дольше, — повод посмотреть в журнал). */
         const val SLOW_LOAD_MS = 50L
 
-        /** Обложка PDF: границы плотности отрисовки. Ниже 24 dpi получается
-         *  каша, выше 200 — картинка в тысячи точек, то есть память впустую. */
-        const val MIN_PDF_DPI = 24f
+        /** Верхняя граница плотности отрисовки очень маленьких PDF-страниц. */
         const val MAX_PDF_DPI = 200f
 
         /** Качество JPEG для отрисованной страницы: обложка в карточке, потерь
@@ -159,7 +160,7 @@ internal class BookCovers(
             override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
         }
 
-        /** Половина доступной приложению памяти под обложки: на полке их видно
+        /** Восьмая часть доступной приложению памяти под обложки: на полке их видно
          *  единицы, но при быстрой прокрутке кэш растёт. */
         private fun memoryBudget(): Int {
             val max = Runtime.getRuntime().maxMemory() / 1024
@@ -282,7 +283,7 @@ internal class BookCovers(
             try {
                 // Размер оригинала спрашиваем один раз на попытку: по нему
                 // понимаем, не заменили ли книгу под тем же адресом.
-                val sourceBytes = runCatching { Uri.parse(rec.uri) }.getOrNull()
+                val sourceBytes = runCatching { rec.uri.toUri() }.getOrNull()
                     ?.let { sourceSize(it) } ?: -1L
                 val fromDisk = loadFromDisk(key, sourceBytes)
                 if (fromDisk != null && ms() >= SLOW_LOAD_MS) {
@@ -389,7 +390,7 @@ internal class BookCovers(
 
     private fun extract(rec: BookRecord): ByteArray? {
         val name = rec.name.lowercase(Locale.ROOT)
-        val uri = runCatching { Uri.parse(rec.uri) }.getOrNull() ?: return null
+        val uri = runCatching { rec.uri.toUri() }.getOrNull() ?: return null
         return runCatching {
             // Архив определяем по СОДЕРЖИМОМУ, а не по имени: книги приходят
             // архивом под именем .fb2 — Сергей прислал именно такую («Карточные
@@ -429,8 +430,7 @@ internal class BookCovers(
             }
             if (read == 4) buf else null
         } ?: return false
-        return head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() &&
-            (head[2] == 3.toByte() || head[2] == 5.toByte() || head[2] == 7.toByte())
+        return BookParser.isZip(head)
     }
 
     /** Обложка книги из архива. Открываем архив столько раз, сколько нужно
@@ -468,9 +468,8 @@ internal class BookCovers(
      *  (23.09.2026). pdfbox остаётся ЗАПАСНЫМ путём: он открывает файл потоком и
      *  снимает пустой пароль там, где системный отрисовщик откажет.
      *
-     *  Картинку берём сразу в размер карточки: страница задана в точках (1/72
-     *  дюйма), поэтому ширина картинки = ширина карточки, а высота — по
-     *  пропорции страницы.
+     *  Картинку берём с пропорциями страницы и ограничиваем обе стороны,
+     *  чтобы у длинной страницы обложка тоже помещалась в память.
      *
      *  Пустой (ровный светлый) лист обложкой не считается — см. [looksBlank].
      *  Отдаём JPEG-байты: дальше путь тот же, что у FB2 и EPUB — кэш на диск,
@@ -509,14 +508,19 @@ internal class BookCovers(
                         val ptWidth = page.width
                         val ptHeight = page.height
                         if (ptWidth <= 0 || ptHeight <= 0) return@use null
-                        val scale = widthPx.toFloat() / ptWidth
+                        val scale = pdfCoverScale(ptWidth.toFloat(), ptHeight.toFloat())
                         val w = (ptWidth * scale).toInt().coerceAtLeast(1)
                         val h = (ptHeight * scale).toInt().coerceAtLeast(1)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        val bmp = createBitmap(w, h, Bitmap.Config.ARGB_8888)
                         // Белая подложка: страница бывает с прозрачностью, и тогда
                         // пустой лист выглядел бы чёрным прямоугольником.
-                        bmp.eraseColor(Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        try {
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        } catch (e: Exception) {
+                            bmp.recycle()
+                            throw e
+                        }
                         bmp
                     }
                 }
@@ -540,10 +544,12 @@ internal class BookCovers(
             // Зашифрованные с пустым паролем открываем — как в PdfParser.
             if (doc.isEncrypted) runCatching { doc.setAllSecurityToBeRemoved(true) }
             val page = doc.getPage(0)
-            val box = page.mediaBox ?: page.cropBox
-            val ptWidth = box?.width ?: 0f
-            if (ptWidth <= 0f) return null
-            val dpi = (widthPx * 72f / ptWidth).coerceIn(MIN_PDF_DPI, MAX_PDF_DPI)
+            val box = page.cropBox ?: return null
+            val sideways = page.rotation % 180 != 0
+            val ptWidth = if (sideways) box.height else box.width
+            val ptHeight = if (sideways) box.width else box.height
+            if (ptWidth <= 0f || ptHeight <= 0f || !ptWidth.isFinite() || !ptHeight.isFinite()) return null
+            val dpi = (72f * pdfCoverScale(ptWidth, ptHeight)).coerceAtMost(MAX_PDF_DPI)
             PDFRenderer(doc).renderImageWithDPI(0, dpi, ImageType.RGB)
         } catch (_: OutOfMemoryError) {
             // Большой PDF на слабом телефоне: не роняем полку, показываем заглушку.
@@ -556,6 +562,9 @@ internal class BookCovers(
             runCatching { doc?.close() }
         }
     }
+
+    private fun pdfCoverScale(width: Float, height: Float): Float =
+        minOf(widthPx / width, 2f * heightPx / height)
 
     private fun encodeJpeg(bmp: Bitmap): ByteArray? {
         val out = ByteArrayOutputStream()
@@ -578,7 +587,7 @@ internal class BookCovers(
         while (y < bmp.height) {
             var x = 0
             while (x < bmp.width) {
-                val p = runCatching { bmp.getPixel(x, y) }.getOrDefault(0)
+                val p = runCatching { bmp[x, y] }.getOrDefault(0)
                 samples.add(p)
                 // Грубая корзина цвета: фон ищем «на глаз», дрожание оттенков не мешает.
                 val key = p and 0xF0F0F0
@@ -820,7 +829,7 @@ internal class BookCovers(
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= widthPx && bounds.outHeight / (sample * 2) >= heightPx) {
+        while (bounds.outWidth / 2 / sample >= widthPx || bounds.outHeight / 2 / sample >= heightPx) {
             sample *= 2
         }
         val opts = BitmapFactory.Options().apply {
@@ -833,7 +842,7 @@ internal class BookCovers(
     /** Нарисованная обложка: цветной фон и название словами. Так книга без
      *  картинки выглядит книгой, а не дырой в полке. */
     private fun drawPlaceholder(title: String): Bitmap {
-        val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val bg = PALETTE[Math.floorMod(title.hashCode(), PALETTE.size)]
         canvas.drawColor(bg)

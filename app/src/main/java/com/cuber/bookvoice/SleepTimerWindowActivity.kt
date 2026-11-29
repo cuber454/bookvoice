@@ -112,13 +112,15 @@ class SleepTimerWindowActivity : RowsActivity() {
                 "окно таймера: «ставить каждый раз» ${if (on) "включено" else "выключено"}",
             )
             if (on && ReaderEngine.sleepMode == ReaderEngine.SLEEP_OFF) {
-                // Время ещё не выбирали — ставим пятнадцать минут и говорим об
-                // этом: иначе галочка включена, а таймера нет вовсе.
-                val m = SleepTimerPrefs.lastMinutes(this).takeIf { it > 0 } ?: AUTO_FIRST_MINUTES
-                ReaderEngine.setSleepTimerMinutes(m)
+                ReaderEngine.armSavedSleepTimer()
+                val choice = if (ReaderEngine.sleepMode == ReaderEngine.SLEEP_CHAPTER) {
+                    getString(R.string.sleep_chapter)
+                } else {
+                    getString(R.string.sleep_min, ReaderEngine.sleepMinutes)
+                }
                 Toast.makeText(
                     this,
-                    getString(R.string.sleep_always_on, getString(R.string.sleep_min, m)),
+                    getString(R.string.sleep_always_on, choice),
                     Toast.LENGTH_LONG,
                 ).show()
             } else if (!on) {
@@ -225,10 +227,6 @@ class SleepTimerWindowActivity : RowsActivity() {
 
         /** Строка галочки «Ставить таймер каждый раз» (12.11.2026). */
         const val TAG_ALWAYS = "sleep_always"
-
-        /** Сколько ставить, если галочку включили, а время ни разу не выбирали.
-         *  Те же пятнадцать минут, что и в движке ([ReaderEngine]). */
-        const val AUTO_FIRST_MINUTES = 15
 
         fun tagMinutes(m: Int) = "sleep_min_$m"
     }

@@ -9,6 +9,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.core.content.edit
 import com.cuber.bookvoice.databinding.ActivitySettingsBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
@@ -588,19 +589,21 @@ class ReplyVoiceActivity : RowsActivity() {
         override fun rememberChanged(checked: Boolean) {}
 
         override fun engineApplied(pkg: String) {
-            val e = prefs().edit().putString(MainActivity.KEY_REPLY_ENGINE, pkg)
-            // Голос прежнего движка новому не указ: забываем его. Иначе движок
-            // молча читает своим голосом, а строка показывает имя чужого — это
-            // и выглядит как «выбрал другой голос, а читает прежний».
-            e.remove(MainActivity.KEY_REPLY_VOICE)
-            e.apply()
+            prefs().edit {
+                putString(MainActivity.KEY_REPLY_ENGINE, pkg)
+                // Голос прежнего движка новому не указ: забываем его. Иначе движок
+                // молча читает своим голосом, а строка показывает имя чужого — это
+                // и выглядит как «выбрал другой голос, а читает прежний».
+                remove(MainActivity.KEY_REPLY_VOICE)
+            }
             applyReplyToPlayer()
         }
 
         override fun voiceApplied(v: android.speech.tts.Voice, lang: String?) {
-            val e = prefs().edit().putString(MainActivity.KEY_REPLY_VOICE, v.name)
-            if (lang != null) e.putString(MainActivity.KEY_REPLY_LANG, lang)
-            e.apply()
+            prefs().edit {
+                putString(MainActivity.KEY_REPLY_VOICE, v.name)
+                if (lang != null) putString(MainActivity.KEY_REPLY_LANG, lang)
+            }
             Diag.log(
                 this@ReplyVoiceActivity, "tts",
                 "прямая речь: выбран голос ${v.name} (движок " +
@@ -610,7 +613,7 @@ class ReplyVoiceActivity : RowsActivity() {
         }
 
         override fun langApplied(code: String) {
-            prefs().edit().putString(MainActivity.KEY_REPLY_LANG, code).apply()
+            prefs().edit { putString(MainActivity.KEY_REPLY_LANG, code) }
         }
 
         override fun redraw() {
@@ -707,7 +710,7 @@ class ReplyVoiceActivity : RowsActivity() {
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 val v = valueOf(progress)
-                prefs().edit().putFloat(key, v).apply()
+                prefs().edit { putFloat(key, v) }
                 apply(v)
                 announce(v)
                 label.text = getString(labelRes, RateSteps.label(v))
@@ -748,7 +751,7 @@ class ReplyVoiceActivity : RowsActivity() {
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 val v = progress / 100f
-                prefs().edit().putFloat(key, v).apply()
+                prefs().edit { putFloat(key, v) }
                 applyToLive { it.replyVolume = v }
                 announce(progress)
                 label.text = getString(R.string.reply_volume_value, progress)
