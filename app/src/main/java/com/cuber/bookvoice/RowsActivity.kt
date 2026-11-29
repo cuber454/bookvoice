@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.appcompat.widget.SwitchCompat
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 
 /**
@@ -122,7 +123,7 @@ abstract class RowsActivity : SectionActivity() {
             setPadding(dp(12), dp(6), dp(12), dp(6))
             if (tag != null) this.tag = tag
             setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(key, checked).apply()
+                prefs.edit { putBoolean(key, checked) }
                 if (hintOf != null) text = withHint(title, hintOf.invoke(checked))
                 onChange(checked)
             }

@@ -54,22 +54,30 @@ data class Quote(
  */
 object QuoteStore {
 
-    @Volatile
-    private var cache: List<Quote>? = null
+    private class Snapshot(val file: File, val quotes: List<Quote>, val writable: Boolean = true)
 
-    fun all(context: Context): List<Quote> {
-        cache?.let { return it }
-        val f = file(context)
-        val list = if (f.exists()) {
-            runCatching {
-                val arr = JSONArray(f.readText())
-                (0 until arr.length()).map { Quote.fromJson(arr.getJSONObject(it)) }
-            }.getOrElse { emptyList() }
-        } else {
-            emptyList()
+    @Volatile
+    private var cache: Snapshot? = null
+
+    fun all(context: Context): List<Quote> = snapshot(context).quotes
+
+    private fun snapshot(context: Context): Snapshot {
+        val file = File(context.filesDir, "quotes.json")
+        cache?.takeIf { it.file == file }?.let { return it }
+        return synchronized(this) {
+            cache?.takeIf { it.file == file } ?: load(context, file).also { cache = it }
         }
-        cache = list
-        return list
+    }
+
+    private fun load(context: Context, file: File): Snapshot {
+        if (!file.exists()) return Snapshot(file, emptyList())
+        return try {
+            val array = JSONArray(file.readText())
+            Snapshot(file, List(array.length()) { Quote.fromJson(array.getJSONObject(it)) })
+        } catch (e: Exception) {
+            Diag.log(context, "quotes", "цитаты не прочитаны: ${e.message}")
+            Snapshot(file, emptyList(), writable = false)
+        }
     }
 
     /** Цитаты книги (для «Открыть в книге» из раздела Цитаты). */
@@ -77,29 +85,44 @@ object QuoteStore {
         all(context).filter { it.uri == uri }
 
     @Synchronized
-    fun upsert(context: Context, q: Quote) {
-        val list = all(context).filterNot { it.id == q.id }.toMutableList()
-        list.add(q)
-        save(context, list)
+    fun upsert(context: Context, q: Quote): Boolean {
+        val current = snapshot(context)
+        return save(context, current, current.quotes.filterNot { it.id == q.id } + q)
     }
 
     @Synchronized
-    fun remove(context: Context, id: String) {
-        save(context, all(context).filterNot { it.id == id })
+    fun remove(context: Context, id: String): Boolean {
+        val current = snapshot(context)
+        return save(context, current, current.quotes.filterNot { it.id == id })
     }
 
-    /** Полная замена списка (восстановление из бэкапа, #100). */
+    /** Цитаты из резервной копии или синхронизации. null при ошибке записи. */
     @Synchronized
-    fun replaceAll(context: Context, list: List<Quote>) {
-        save(context, list)
+    fun addNew(context: Context, incoming: List<Quote>): Int? {
+        if (incoming.isEmpty()) return 0
+        val current = snapshot(context)
+        val ids = current.quotes.mapTo(HashSet()) { it.id }
+        val added = incoming.filter { ids.add(it.id) }
+        return if (save(context, current, current.quotes + added)) added.size else null
     }
 
-    private fun save(context: Context, list: List<Quote>) {
-        cache = list
-        val arr = JSONArray()
-        list.forEach { arr.put(it.toJson()) }
-        runCatching { file(context).writeText(arr.toString()) }
+    private fun save(context: Context, current: Snapshot, list: List<Quote>): Boolean {
+        if (!current.writable) return false
+        if (list == current.quotes) return true
+        return try {
+            current.file.writeAtomically { out ->
+                out.write("[")
+                list.forEachIndexed { index, quote ->
+                    if (index != 0) out.write(",")
+                    out.write(quote.toJson().toString())
+                }
+                out.write("]")
+            }
+            cache = Snapshot(current.file, list)
+            true
+        } catch (e: Exception) {
+            Diag.log(context, "quotes", "цитаты не сохранены: ${e.message}")
+            false
+        }
     }
-
-    private fun file(context: Context): File = File(context.filesDir, "quotes.json")
 }

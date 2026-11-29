@@ -80,10 +80,10 @@ object ScreenOnPause {
     }
 
     /** Чтение встало — пауза, конец книги, закрытие читалки. */
-    fun stop(c: Context) {
-        ctx = c.applicationContext
+    fun stop() {
         reading = false
         apply()
+        ctx = null
     }
 
     /** Перечитать настройку — зовёт экран настроек сразу после переключения:
@@ -126,7 +126,6 @@ object ScreenOnPause {
      *  как галочку нельзя — упадёт на разборе типа. У кого старое значение
      *  осталось, у того галочка просто окажется снятой. */
     private fun enabled(c: Context): Boolean = runCatching {
-        c.getSharedPreferences("reader", Context.MODE_PRIVATE)
-            .getBoolean(MainActivity.KEY_PAUSE_ON_SCREEN, false)
+        ReadingPowerPrefs.pauseOnScreen(c)
     }.getOrDefault(false)
 }

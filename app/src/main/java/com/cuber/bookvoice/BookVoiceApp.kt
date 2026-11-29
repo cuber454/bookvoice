@@ -42,6 +42,7 @@ class BookVoiceApp : Application() {
         // переносим здесь: это самое раннее место, где prefs ещё никто не читал, и
         // решение должно быть готово до первого «Читать» (см. [PrefsMigration]).
         PrefsMigration.migrate(this)
+        YandexDisk.migrateAccount(this)
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {

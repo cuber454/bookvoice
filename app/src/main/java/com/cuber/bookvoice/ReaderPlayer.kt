@@ -27,6 +27,7 @@ import com.google.common.util.concurrent.ListenableFuture
  * колбэке, — по той же причине, что и раньше: система решает play/pause по
  * опубликованному состоянию, а оно может отстать.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class ReaderPlayer(
     looper: Looper,
     private val titleOf: () -> String?,

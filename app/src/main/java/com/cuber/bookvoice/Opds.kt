@@ -3,14 +3,17 @@ package com.cuber.bookvoice
 import android.content.Context
 import android.text.Html
 import android.util.Xml
+import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
-import java.io.ByteArrayOutputStream
-import java.io.StringReader
+import org.xmlpull.v1.XmlPullParserException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
@@ -176,11 +179,13 @@ data class OpdsFeed(
     val nextUrl: String?,
     /** Шаблон поиска вида /search?q={searchTerms}, если каталог его отдаёт. */
     val searchTemplate: String?,
+    val searchDescription: String? = null,
 )
 
 /** Настройки: сохранённые каталоги (имя + адрес). Живут в prefs "reader". */
 object OpdsPrefs {
     const val KEY_SOURCES = "opds_sources"
+    private const val KEY_MIRROR_MIGRATED = "opds_mirror_https_migrated"
 
     /**
      * Флибуста работает ТОЛЬКО по http (проверено 07.10.2026 с домашней сети
@@ -208,19 +213,8 @@ object OpdsPrefs {
      *  установке и вычищаем у тех, у кого запись успела появиться от старых версий. */
     private const val DEAD_URL = "https://flibusta.site/opds"
 
-    /** Второе зеркало Флибусты (Сергей попросил добавить его рядом с основным:
-     *  адрес длинный, набирать его вслепую руками — мучение). Проверено живым
-     *  запросом 07.10.2026: по http /opds отвечает 200 и отдаёт ту же ленту,
-     *  что и основной адрес. */
-    private const val MIRROR_URL = "http://n.flibusta.is/opds"
-
-    /** Прежние https-адреса Флибусты (до 07.10.2026 в стартовом наборе). У тех,
-     *  у кого они остались от старых версий, заменяем на месте при открытии
-     *  каталогов ([ensureDefaults]): руками Серж такую запись не поправит. */
-    private val MOVED_TO_HTTP = mapOf(
-        "https://flibusta.is/opds" to DEFAULT_URL,
-        "https://n.flibusta.is/opds" to MIRROR_URL,
-    )
+    private const val MIRROR_URL = "https://n.flibusta.is/opds"
+    private const val LEGACY_MIRROR_URL = "http://n.flibusta.is/opds"
 
     /** Coollib (Сергей попросил третьим каталогом). Адрес он назвал по http, но
      *  сервер сам переводит на https — берём сразу https, чтобы вход в «Мою
@@ -252,22 +246,16 @@ object OpdsPrefs {
         }.getOrElse { emptyList() }
     }
 
-    /** При первом запуске добавляет стартовый набор каталогов. Мёртвое зеркало
-     *  flibusta.site (msg1776) у тех, у кого оно осталось от старых версий,
-     *  вычищаем: раньше ensureDefaults докладывал его снова при каждом открытии
-     *  Каталога, и удалённая вручную запись возвращалась. Заодно переводим
-     *  прежние https-адреса Флибусты на http ([MOVED_TO_HTTP]). */
+    /** Начальный набор сохраняем один раз. Миграция старого зеркала разрешает
+     *  HTTPS и оставляет пользователю возможность изменить адрес вручную. */
     fun ensureDefaults(context: Context) {
-        val before = sources(context)
-        val cleaned = before
-            .map { s -> MOVED_TO_HTTP[s.url]?.let { Source(s.name, it) } ?: s }
-            .distinctBy { it.url }
-            .filterNot { it.url == DEAD_URL }
-        val list = cleaned.toMutableList()
-        for ((name, url) in DEFAULT_SOURCES) {
-            if (cleaned.none { it.url == url }) list.add(Source(name, url))
-        }
-        if (list != before) save(context, list)
+        val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_MIRROR_MIGRATED, false) && prefs.contains(KEY_SOURCES)) return
+        val list = if (!prefs.contains(KEY_SOURCES)) DEFAULT_SOURCES.map { (name, url) -> Source(name, url) }
+        else sources(context).map { if (it.url == LEGACY_MIRROR_URL) it.copy(url = MIRROR_URL) else it }
+            .distinctBy { it.url }.filterNot { it.url == DEAD_URL }
+        save(context, list)
+        prefs.edit { putBoolean(KEY_MIRROR_MIGRATED, true) }
     }
 
     fun add(context: Context, name: String, url: String) {
@@ -290,7 +278,7 @@ object OpdsPrefs {
         list.removeAt(idx)
         val finalUrl = newUrl.trim()
         list.removeAll { it.url == finalUrl }
-        list.add(idx, Source(name.ifBlank { hostOf(finalUrl) }, finalUrl))
+        list.add(idx.coerceAtMost(list.size), Source(name.ifBlank { hostOf(finalUrl) }, finalUrl))
         save(context, list)
     }
 
@@ -310,12 +298,19 @@ object OpdsPrefs {
     private fun save(context: Context, list: List<Source>) {
         val arr = JSONArray()
         list.forEach { arr.put(JSONObject().put("name", it.name).put("url", it.url)) }
-        context.getSharedPreferences("reader", Context.MODE_PRIVATE)
-            .edit().putString(KEY_SOURCES, arr.toString()).apply()
+        context.getSharedPreferences("reader", Context.MODE_PRIVATE).edit { putString(KEY_SOURCES, arr.toString()) }
     }
 
     fun hostOf(url: String): String =
         runCatching { URL(url).host }.getOrElse { url }
+
+    fun catalogUrl(input: String): String? {
+        val trimmed = input.trim().takeIf { it.isNotEmpty() } ?: return null
+        val candidate = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+        val url = candidate.toHttpUrlOrNull() ?: return null
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+        return url.newBuilder().fragment(null).build().toString()
+    }
 }
 
 /**
@@ -331,40 +326,86 @@ object OpdsNet {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val builder = request.newBuilder().removeHeader("Authorization")
+            request.tag(Context::class.java)?.let { context ->
+                OpdsAuth.headerFor(context, request.url.toString())?.let { builder.header("Authorization", it) }
+            }
+            chain.proceed(builder.build())
+        }
+        .build()
+
+    private val feedClient = client.newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .build()
 
     /** Для «Проверить каталог»: таймауты короче, чтобы не держать незрячего
      *  у зависшего зеркала. */
-    private val pingClient = OkHttpClient.Builder()
+    private val pingClient = client.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .build()
-
-    data class Fetch(val bytes: ByteArray, val finalUrl: String)
 
     /** Собрать запрос: обычные заголовки плюс, если для этого хоста сохранён вход,
      *  `Authorization: Basic …` (#20). Чужому хосту пароль не уходит — см. [OpdsAuth]. */
     private fun request(c: Context, url: String, accept: String?): Request {
-        val b = Request.Builder().url(url).header("User-Agent", UA)
+        val b = Request.Builder().url(url).header("User-Agent", UA).tag(Context::class.java, c.applicationContext)
         if (accept != null) b.header("Accept", accept)
-        OpdsAuth.headerFor(c, url)?.let { b.header("Authorization", it) }
         return b.build()
     }
 
-    fun get(c: Context, url: String, accept: String): Fetch {
-        val req = request(c, url, accept)
+    private fun readFeed(c: Context, url: String, accept: String, http: OkHttpClient): Pair<String, OpdsFeed> {
         try {
-            client.newCall(req).execute().use { resp ->
-                if (resp.code == 401) throw OpdsNeedLogin(url)
+            http.newCall(request(c, url, accept)).execute().use { resp ->
+                if (resp.code == 401) throw OpdsNeedLogin(resp.request.url.toString())
                 if (!resp.isSuccessful) throw OpdsException(httpFailText(resp.code), httpFail(resp.code))
-                val bytes = resp.body?.bytes() ?: ByteArray(0)
                 // url последнего запроса — после редиректов; по нему резолвим ссылки фида.
-                return Fetch(bytes, resp.request.url.toString())
+                val finalUrl = resp.request.url.toString()
+                val input = resp.body?.byteStream() ?: throw OpdsException("сервер не прислал тело")
+                return finalUrl to OpdsParser.parse(finalUrl, input)
             }
         } catch (e: OpdsException) {
             throw e
+        } catch (e: XmlPullParserException) {
+            throw e
         } catch (e: Exception) {
             throw OpdsException(e.message ?: "нет связи с сервером", netFailOf(e))
+        }
+    }
+
+    internal fun feed(c: Context, url: String, accept: String, discoverSearch: Boolean = true): OpdsFeed {
+        val (finalUrl, feed) = withMirror(c, url) { readFeed(c, it, accept, feedClient) }
+        val description = feed.searchDescription ?: return feed
+        if (feed.searchTemplate != null || !discoverSearch) return feed
+        val search = try {
+            readFeed(c, description, "application/opensearchdescription+xml, application/xml, text/xml", pingClient)
+                .second.searchTemplate
+        } catch (e: OpdsException) {
+            if (e is OpdsNeedLogin && OpdsAuth.origin(e.url) == OpdsAuth.origin(finalUrl)) throw e
+            null
+        } catch (_: XmlPullParserException) {
+            null
+        }
+        return feed.copy(searchTemplate = search)
+    }
+
+    private inline fun <T> withMirror(c: Context, url: String, load: (String) -> T): T {
+        try {
+            return load(url)
+        } catch (e: OpdsException) {
+            if (e is OpdsNeedLogin || e.fail == NetFail.REFUSED || OpdsAuth.hasFor(c, url)) throw e
+            val original = url.toHttpUrlOrNull() ?: throw e
+            val fallback = when (original.host) {
+                "coollib.net" -> original.newBuilder().host("coollib.com")
+                "n.flibusta.is" -> if (original.isHttps) original.newBuilder().scheme("http").port(80) else throw e
+                else -> throw e
+            }.build().toString()
+            if (OpdsAuth.hasFor(c, fallback)) throw e
+            return load(fallback)
         }
     }
 
@@ -374,22 +415,23 @@ object OpdsNet {
      *
      *  [isCancelled] — владелец нажал «Отменить» в уведомлении (0.4.83, msg7004):
      *  проверяем на каждом куске и выходим через [DownloadCancelled]. */
-    fun fetchProgress(
+    fun downloadTo(
         c: Context,
         url: String,
         accept: String,
+        target: File,
         onProgress: (read: Long, total: Long) -> Unit,
         isCancelled: () -> Boolean = { false },
-    ): Fetch {
-        val req = request(c, url, accept)
+    ) = withMirror(c, url) { downloadUrl ->
         try {
-            client.newCall(req).execute().use { resp ->
-                if (resp.code == 401) throw OpdsNeedLogin(url)
+            if (isCancelled()) throw DownloadCancelled()
+            client.newCall(request(c, downloadUrl, accept)).execute().use { resp ->
+                if (resp.code == 401) throw OpdsNeedLogin(resp.request.url.toString())
                 if (!resp.isSuccessful) throw OpdsException(httpFailText(resp.code), httpFail(resp.code))
                 val body = resp.body ?: throw OpdsException("сервер не прислал тело")
                 val total = body.contentLength()
-                val out = ByteArrayOutputStream()
-                body.byteStream().use { input ->
+                target.outputStream().use { out ->
+                    val input = body.byteStream()
                     val chunk = ByteArray(16 * 1024)
                     var read = 0L
                     while (true) {
@@ -401,7 +443,6 @@ object OpdsNet {
                         onProgress(read, total)
                     }
                 }
-                return Fetch(out.toByteArray(), resp.request.url.toString())
             }
         } catch (e: DownloadCancelled) {
             throw e
@@ -412,25 +453,15 @@ object OpdsNet {
         }
     }
 
-    /** Проверка доступности адреса (меню долгого нажатия): null — отвечает,
-     *  иначе — текст ошибки. Тело не сохраняем, таймауты короткие. */
+    /** Проверяем, что адрес отдаёт читаемый каталог или описание поиска. */
     fun check(c: Context, url: String): String? {
-        val req = request(c, url, null)
         return try {
-            pingClient.newCall(req).execute().use { resp ->
-                when {
-                    resp.isSuccessful -> null
-                    // 401 — не поломка, а просьба войти (#20): запоминаем хост,
-                    // чтобы в меню библиотеки появился пункт «Войти».
-                    resp.code == 401 -> {
-                        OpdsAuth.noteAsked(c, url)
-                        c.getString(R.string.catalog_need_login)
-                    }
-                    else -> netReason(c, OpdsException("HTTP ${resp.code}", httpFail(resp.code)))
-                }
-            }
+            withMirror(c, url) { readFeed(c, it, "application/atom+xml, application/xml, */*", pingClient) }
+            null
+        } catch (_: OpdsNeedLogin) {
+            c.getString(R.string.catalog_need_login)
         } catch (e: Exception) {
-            netReason(c, OpdsException(e.message ?: "", netFailOf(e)))
+            netReason(c, e)
         }
     }
 
@@ -449,13 +480,16 @@ object OpdsParser {
         val title: String? = null,
     )
 
-    fun parse(finalUrl: String, bytes: ByteArray): OpdsFeed {
-        val text = stripBom(String(bytes, Charsets.UTF_8))
+    fun parse(finalUrl: String, input: InputStream): OpdsFeed {
         val p = Xml.newPullParser()
-        p.setInput(StringReader(text))
+        p.setInput(input, null)
+        if (p.nextTag() != XmlPullParser.START_TAG) throw OpdsException("пустой каталог")
+        if (p.name == "OpenSearchDescription") return parseOpenSearch(finalUrl, p)
+        if (p.name != "feed" && p.name != "entry") throw OpdsException("ответ сервера не является каталогом OPDS")
 
         var feedTitle = ""
         var searchTemplate: String? = null
+        var searchDescription: String? = null
         var nextUrl: String? = null
         val items = ArrayList<OpdsItem>()
 
@@ -468,6 +502,8 @@ object OpdsParser {
         var eSummary: String? = null
         var eRights = ""
         val eLinks = ArrayList<Link>()
+        val feedBase = xmlBase(finalUrl, p)
+        var entryBase = feedBase
 
         fun resolve(href: String): String = URL(URL(finalUrl), href).toString()
 
@@ -586,6 +622,7 @@ object OpdsParser {
                     when (val name = p.name) {
                         "entry" -> {
                             inEntry = true
+                            entryBase = xmlBase(feedBase, p)
                             eTitle = ""
                             eAuthors.clear()
                             eGenres.clear()
@@ -595,8 +632,9 @@ object OpdsParser {
                             eLinks.clear()
                         }
                         "link" -> {
-                            val href = p.getAttributeValue(null, "href") ?: ""
-                            if (href.isNotBlank()) {
+                            val base = xmlBase(if (inEntry) entryBase else feedBase, p)
+                            val href = resolveHttp(base, p.getAttributeValue(null, "href"))
+                            if (href != null) {
                                 if (inEntry) {
                                     eLinks.add(Link(
                                         href,
@@ -606,12 +644,13 @@ object OpdsParser {
                                     ))
                                 } else {
                                     val rel = p.getAttributeValue(null, "rel")
-                                    val type = p.getAttributeValue(null, "type")
+                                    val type = p.getAttributeValue(null, "type")?.substringBefore(';')?.trim()
                                     when {
                                         rel == "next" -> nextUrl = resolve(href)
-                                        rel == "search" && type?.contains("atom+xml") == true &&
-                                            href.contains("{searchTerms}") ->
-                                            searchTemplate = resolve(href)
+                                        rel == "search" && type == "application/opensearchdescription+xml" ->
+                                            searchDescription = href
+                                        rel == "search" && searchTemplate == null ->
+                                            searchTemplate = normalizeTemplate(href)
                                     }
                                 }
                             }
@@ -674,11 +713,66 @@ object OpdsParser {
             items = finalItems,
             nextUrl = nextUrl,
             searchTemplate = searchTemplate,
+            searchDescription = searchDescription,
         )
     }
 
-    private fun stripBom(s: String): String =
-        if (s.isNotEmpty() && s[0] == '﻿') s.substring(1) else s
+    private fun parseOpenSearch(finalUrl: String, p: XmlPullParser): OpdsFeed {
+        val base = xmlBase(finalUrl, p)
+        var title = ""
+        var template: String? = null
+        var priority = 0
+        while (p.next() != XmlPullParser.END_DOCUMENT) {
+            if (p.eventType != XmlPullParser.START_TAG) continue
+            when (p.name) {
+                "ShortName" -> title = readElementText(p).trim()
+                "Url" -> {
+                    val rel = p.getAttributeValue(null, "rel") ?: "results"
+                    val type = p.getAttributeValue(null, "type")?.substringBefore(';')?.trim()
+                    val rank = when (type) {
+                        "application/atom+xml" -> 2
+                        "application/xml", "text/xml" -> 1
+                        else -> 0
+                    }
+                    if (rank <= priority || "results" !in rel.split(' ')) continue
+                    val absolute = resolveHttp(xmlBase(base, p), p.getAttributeValue(null, "template"))
+                    val candidate = absolute?.let(::normalizeTemplate) ?: continue
+                    template = candidate
+                    priority = rank
+                }
+            }
+        }
+        return OpdsFeed(title.ifBlank { OpdsPrefs.hostOf(finalUrl) }, emptyList(), null,
+            template ?: throw OpdsException("OpenSearch не содержит шаблона поиска OPDS"))
+    }
+
+    private fun xmlBase(base: String, p: XmlPullParser): String =
+        resolveHttp(base, p.getAttributeValue("http://www.w3.org/XML/1998/namespace", "base")) ?: base
+
+    private fun resolveHttp(base: String, href: String?): String? {
+        if (href.isNullOrBlank()) return null
+        val absolute = runCatching { URL(URL(base), href.trim()).toString() }.getOrNull() ?: return null
+        val url = absolute.toHttpUrlOrNull() ?: return null
+        return absolute.takeIf { url.username.isEmpty() && url.password.isEmpty() }
+    }
+
+    private val templateParameter = Regex("\\{([^{}]+)\\}")
+
+    private fun normalizeTemplate(template: String): String? {
+        if (!template.contains("{searchTerms}") && !template.contains("{searchTerms?}")) return null
+        val normalized = templateParameter.replace(template) { match ->
+            val parameter = match.groupValues[1]
+            when (parameter.removeSuffix("?")) {
+                "searchTerms" -> "{searchTerms}"
+                "startIndex", "startPage" -> "1"
+                "count" -> "20"
+                "language" -> "*"
+                "inputEncoding", "outputEncoding" -> "UTF-8"
+                else -> if (parameter.endsWith('?')) "" else match.value
+            }
+        }
+        return normalized.takeIf { !templateParameter.containsMatchIn(it.replace("{searchTerms}", "")) }
+    }
 
     /** Дочитать элемент до его закрывающего тега и вернуть текст. Считает
      *  вложенные теги (в <content> может лежать HTML), поэтому не обрывается

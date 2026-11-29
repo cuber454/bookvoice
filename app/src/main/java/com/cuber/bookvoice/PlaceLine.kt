@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 
 /**
  * ЧТО ПИСАТЬ В СТРОКЕ МЕСТА на экране книги (12.11.2026, просьба Сержа).
@@ -43,7 +44,7 @@ object PlaceLine {
     }
 
     fun set(ctx: Context, value: String) {
-        prefs(ctx).edit().putString(KEY, value).apply()
+        prefs(ctx).edit { putString(KEY, value) }
     }
 
     /** Показывать ли номер предложения. */

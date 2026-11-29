@@ -1,9 +1,15 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.core.content.edit
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlin.concurrent.thread
 
@@ -44,6 +50,7 @@ object UpdateFlow {
      *  возврат из книги её запускает, дальше GitHub до перезапуска не дёргаем. */
     @Volatile
     private var autoCheckedRun = false
+    private var pendingRelease: Updater.Release? = null
 
     private fun today(): String =
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
@@ -71,21 +78,40 @@ object UpdateFlow {
             .show()
     }
 
+    private fun operationDialog(act: SectionActivity, message: Int, cancel: CancellationSignal): AlertDialog {
+        val dialog = MaterialAlertDialogBuilder(act)
+            .setMessage(message)
+            .setNegativeButton(R.string.toc_close, null)
+            .show()
+        val observer = object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                cancel.cancel()
+                dialog.dismiss()
+            }
+        }
+        act.lifecycle.addObserver(observer)
+        dialog.setOnDismissListener {
+            cancel.cancel()
+            act.lifecycle.removeObserver(observer)
+        }
+        return dialog
+    }
+
     /** Ручная проверка (кнопка в Настройках): всегда спрашивает GitHub и
      *  показывает результат — «последняя версия» либо предложение скачать. */
     fun manual(act: SectionActivity) {
         if (act.isFinishing || act.isDestroyed) return
-        val loading = MaterialAlertDialogBuilder(act)
-            .setMessage(str(act, R.string.update_checking))
-            .setNegativeButton(str(act, R.string.toc_close), null)
-            .show()
+        val cancel = CancellationSignal()
+        val loading = operationDialog(act, R.string.update_checking, cancel)
+        val app = act.applicationContext
         thread {
-            val release = Updater.latestRelease()
-            val cur = Updater.currentVersion(act)
+            val release = Updater.latestRelease(cancel)
+            val cur = Updater.currentVersion(app)
             val newer = release != null && Updater.isNewer(release.version, cur)
             act.runOnUiThread {
+                val showResult = loading.isShowing && !cancel.isCanceled && !act.isFinishing && !act.isDestroyed
                 runCatching { loading.dismiss() }
-                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                if (!showResult) return@runOnUiThread
                 when {
                     release == null -> resultDialog(act, str(act, R.string.update_fail_net))
                     !newer -> resultDialog(act, str(act, R.string.update_latest, cur))
@@ -100,27 +126,40 @@ object UpdateFlow {
      *  версию ещё не предлагали («Позже»). Диалог — с паузой, чтобы не накрыть
      *  озвучку имени окна, на которую полка только что вернулась. */
     fun auto(act: SectionActivity) {
-        if (autoCheckedRun) return
-        autoCheckedRun = true
         if (!isAuto(act)) return
-        thread {
-            // Сегодня уже сверялись — повторный запрос до завтра не нужен.
-            if (prefs(act).getString(KEY_LAST_DAY, null) == today()) return@thread
-            val release = Updater.latestRelease() ?: return@thread
-            // GitHub ответил — запомнили день; если сети не было, сегодня ещё попробуем.
-            prefs(act).edit().putString(KEY_LAST_DAY, today()).apply()
-            val cur = Updater.currentVersion(act)
-            if (!Updater.isNewer(release.version, cur)) return@thread
-            if (prefs(act).getString(KEY_OFFERED, null) == release.version) return@thread
-            main.postDelayed({
-                if (act.isFinishing || act.isDestroyed) return@postDelayed
-                // За паузу могла открыться книга — диалог поверх озвучки не
-                // показываем (живой ридер = читает или вот-вот начнёт). В этот
-                // запуск уже не повторим — предложим при следующем праздном показе.
-                if (MainActivity.active != null) return@postDelayed
-                offer(act, release)
-            }, 1500)
+        pendingRelease?.let {
+            offerWhenIdle(act, it)
+            return
         }
+        if (autoCheckedRun || prefs(act).getString(KEY_LAST_DAY, null) == today()) return
+        autoCheckedRun = true
+        val app = act.applicationContext
+        thread {
+            val release = Updater.latestRelease() ?: return@thread
+            val cur = Updater.currentVersion(app)
+            if (!Updater.isNewer(release.version, cur) ||
+                prefs(app).getString(KEY_OFFERED, null) == release.version
+            ) {
+                prefs(app).edit { putString(KEY_LAST_DAY, today()) }
+                return@thread
+            }
+            main.post {
+                pendingRelease = release
+                offerWhenIdle(act, release)
+            }
+        }
+    }
+
+    private fun offerWhenIdle(act: SectionActivity, release: Updater.Release) {
+        main.postDelayed({
+            if (pendingRelease != release || act.isFinishing || act.isDestroyed || !isAuto(act)) return@postDelayed
+            if (!act.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || MainActivity.active != null) {
+                return@postDelayed
+            }
+            pendingRelease = null
+            prefs(act).edit { putString(KEY_LAST_DAY, today()) }
+            offer(act, release)
+        }, 1500)
     }
 
     private fun offer(act: SectionActivity, release: Updater.Release) {
@@ -134,7 +173,7 @@ object UpdateFlow {
             .setNegativeButton(str(act, R.string.update_later)) { _, _ ->
                 // «Позже»: эту версию больше не навязываем — ни в этом запуске,
                 // ни в следующих, пока не выйдет ещё новее.
-                prefs(act).edit().putString(KEY_OFFERED, release.version).apply()
+                prefs(act).edit { putString(KEY_OFFERED, release.version) }
             }
             .show()
     }
@@ -155,19 +194,17 @@ object UpdateFlow {
                 .show()
             return
         }
-        val dlg = MaterialAlertDialogBuilder(act)
-            .setMessage(str(act, R.string.update_downloading_wait))
-            .setNegativeButton(str(act, R.string.toc_close), null)
-            .setCancelable(false)
-            .show()
+        val cancel = CancellationSignal()
+        val dlg = operationDialog(act, R.string.update_downloading_wait, cancel)
+        val app = act.applicationContext
         thread {
             var lastPct = -1
-            val file = Updater.downloadApk(act, release.apkUrl) { done, total ->
+            val file = Updater.downloadApk(app, release.apkUrl, cancel) { done, total ->
                 val pct = if (total > 0) (done * 100 / total).toInt() else -1
                 if (pct != lastPct) {
                     lastPct = pct
                     act.runOnUiThread {
-                        if (!dlg.isShowing) return@runOnUiThread
+                        if (!dlg.isShowing || cancel.isCanceled) return@runOnUiThread
                         dlg.setMessage(
                             if (pct >= 0) str(act, R.string.update_downloading, pct)
                             else str(act, R.string.update_downloading_wait)
@@ -176,15 +213,20 @@ object UpdateFlow {
                 }
             }
             act.runOnUiThread {
+                val showResult = dlg.isShowing && !cancel.isCanceled && !act.isFinishing && !act.isDestroyed
                 runCatching { dlg.dismiss() }
-                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                if (!showResult) {
+                    file?.delete()
+                    return@runOnUiThread
+                }
                 if (file == null) {
                     resultDialog(act, str(act, R.string.update_fail_dl))
                     return@runOnUiThread
                 }
                 Vibra.confirm(act)
                 toast(act, str(act, R.string.update_download_ok))
-                if (!Updater.launchInstaller(act)) {
+                if (!Updater.launchInstaller(act, file)) {
+                    file.delete()
                     resultDialog(act, str(act, R.string.update_fail_install))
                 }
             }

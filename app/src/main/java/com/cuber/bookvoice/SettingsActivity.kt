@@ -30,6 +30,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import com.cuber.bookvoice.databinding.ActivitySettingsBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -358,11 +360,12 @@ class SettingsActivity(private val act: SectionActivity) {
     private fun requestPhonePerm() {
         act.requestPermission(Manifest.permission.READ_PHONE_STATE) { granted ->
             if (granted) {
-                val e = prefs.edit().putString(
+                prefs.edit {
+                    putString(
                     MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_CONTINUE,
                 )
-                pendingCallRewind?.let { e.putString(MainActivity.KEY_AFTER_CALL_REWIND, it) }
-                e.apply()
+                    pendingCallRewind?.let { putString(MainActivity.KEY_AFTER_CALL_REWIND, it) }
+                }
                 pendingCallRewind = null
                 toast(getString(R.string.after_call_continue))
             } else {
@@ -981,21 +984,22 @@ class SettingsActivity(private val act: SectionActivity) {
         override fun currentVoice(): String? = prefs.getString(MainActivity.KEY_VOICE, null)
 
         override fun engineApplied(pkg: String) {
-            prefs.edit().putString(MainActivity.KEY_ENGINE, pkg).apply()
+            prefs.edit { putString(MainActivity.KEY_ENGINE, pkg) }
             // Перечитку текущего предложения (msg5604) набор делает сам — уже
             // после того, как движок действительно сменился.
         }
 
         override fun voiceApplied(v: Voice, lang: String?) {
-            val e = prefs.edit().putString(MainActivity.KEY_VOICE, v.name)
-            // 29.10.2026 (жалоба Сержа по скриншоту: «выбрал белорусский голос, а
-            // в строке „Язык“ остался русский»). Раньше язык не переписывался,
-            // если не совпадал с прежним выбором, и в настройках оставалась пара
-            // «ru + белорусский голос» — язык строки и язык записи расходились с
-            // тем, что человек слышит. Выбранный ГОЛОС конкретнее языка-фильтра,
-            // поэтому его язык пишем всегда; [lang] из набора — тот же код.
-            e.putString(MainActivity.KEY_VOICE_LANG, lang ?: VoicePick.codeOf(v))
-            e.apply()
+            prefs.edit {
+                putString(MainActivity.KEY_VOICE, v.name)
+                // 29.10.2026 (жалоба Сержа по скриншоту: «выбрал белорусский голос, а
+                // в строке „Язык“ остался русский»). Раньше язык не переписывался,
+                // если не совпадал с прежним выбором, и в настройках оставалась пара
+                // «ru + белорусский голос» — язык строки и язык записи расходились с
+                // тем, что человек слышит. Выбранный ГОЛОС конкретнее языка-фильтра,
+                // поэтому его язык пишем всегда; [lang] из набора — тот же код.
+                putString(MainActivity.KEY_VOICE_LANG, lang ?: VoicePick.codeOf(v))
+            }
             if (MainActivity.active?.player?.isReady == true) {
                 MainActivity.active?.player?.selectVoice(v.name)
             }
@@ -1017,7 +1021,7 @@ class SettingsActivity(private val act: SectionActivity) {
         }
 
         override fun langApplied(code: String) {
-            prefs.edit().putString(MainActivity.KEY_VOICE_LANG, code).apply()
+            prefs.edit { putString(MainActivity.KEY_VOICE_LANG, code) }
         }
 
         override fun redraw() = refreshRows()
@@ -1095,6 +1099,12 @@ class SettingsActivity(private val act: SectionActivity) {
         // msg2093: «Отступать назад при старте» — начать на N предложений раньше
         // места остановки, чтобы вспомнить, что было. Выключено по умолчанию.
         startRewindRow = addValueButton { pickStartRewind() }
+        addCheck(
+            R.string.replay_with_overlap_title,
+            ReaderEngine.KEY_REPLAY_WITH_OVERLAP,
+            ReaderEngine.REPLAY_WITH_OVERLAP_DEFAULT,
+            hintRes = R.string.replay_with_overlap_hint,
+        ) { ReaderEngine.updateReplayAudioFocus() }
         // 29.09.2026 (просьба Сержа): одно слово о структуре текста — «Абзац» и
         // «Разделитель». Стоит здесь, а не в «Переходах»: это про то, что
         // слышно, когда идёшь по книге.
@@ -1149,7 +1159,7 @@ class SettingsActivity(private val act: SectionActivity) {
         // 30.09.2026: подсказки у галочки нет — всё сказано в одной строке
         // (Серж: «можно всё в одной строчке, просто коротко»).
         addCheck(
-            R.string.sleep_silent_title, MainActivity.KEY_SILENT_KEEPALIVE, false,
+            R.string.sleep_silent_title, ReadingPowerPrefs.KEY_SILENT_KEEPALIVE, false,
         ) { on ->
             KeepAwake.syncSilence()
             logSilence(on)
@@ -1166,7 +1176,7 @@ class SettingsActivity(private val act: SectionActivity) {
         // пересобирая раздел (пересборка сбросила бы фокус с этой же галочки).
         silentLevelRow = addValueButton { pickSilentLevel() }
         silentLevelRow?.visibility =
-            if (prefs.getBoolean(MainActivity.KEY_SILENT_KEEPALIVE, false)) View.VISIBLE else View.GONE
+            if (ReadingPowerPrefs.silentKeepAlive(act)) View.VISIBLE else View.GONE
 
         // msg5711: строки про прерывания — что делать, когда в чтение влезло
         // что-то извне: звонок или снятые наушники.
@@ -1187,12 +1197,12 @@ class SettingsActivity(private val act: SectionActivity) {
             R.string.headphones_pause_title, MainActivity.KEY_PAUSE_HEADSET, true,
         )
         addCheck(
-            R.string.pause_on_screen_title, MainActivity.KEY_PAUSE_ON_SCREEN, false,
+            R.string.pause_on_screen_title, ReadingPowerPrefs.KEY_PAUSE_ON_SCREEN, false,
         ) {
             ScreenOnPause.sync()
         }
         addCheck(
-            R.string.pause_face_down_title, MainActivity.KEY_PAUSE_FACE_DOWN, false,
+            R.string.pause_face_down_title, ReadingPowerPrefs.KEY_PAUSE_FACE_DOWN, false,
             hintRes = R.string.pause_face_down_hint,
         ) {
             FaceDownPause.sync()
@@ -1269,27 +1279,27 @@ class SettingsActivity(private val act: SectionActivity) {
             // Ничего не отмечено нарочно: наборы — это не «одно из», а выбор
             // действия, и подсвечивать нечего, если стоит свой набор.
             .setSingleChoiceItems(items, -1) { d, which ->
-                val e = prefs.edit()
-                when (which) {
-                    0 -> {
-                        for (k in jumpPlayKeys) e.putBoolean(k, true)
-                        e.putBoolean("reading_jump_play_detail", false)
+                prefs.edit {
+                    when (which) {
+                        0 -> {
+                            for (k in jumpPlayKeys) putBoolean(k, true)
+                            putBoolean("reading_jump_play_detail", false)
+                        }
+                        1 -> {
+                            putBoolean(MainActivity.KEY_TAP_TO_PLAY, true)
+                            putBoolean(MainActivity.KEY_TOC_PLAY, true)
+                            putBoolean(MainActivity.KEY_BM_PLAY, false)
+                            putBoolean(MainActivity.KEY_SEARCH_PLAY, false)
+                            putBoolean(MainActivity.KEY_NAV_PLAY, false)
+                            putBoolean("reading_jump_play_detail", false)
+                        }
+                        2 -> {
+                            for (k in jumpPlayKeys) putBoolean(k, false)
+                            putBoolean("reading_jump_play_detail", false)
+                        }
+                        else -> putBoolean("reading_jump_play_detail", true)
                     }
-                    1 -> {
-                        e.putBoolean(MainActivity.KEY_TAP_TO_PLAY, true)
-                        e.putBoolean(MainActivity.KEY_TOC_PLAY, true)
-                        e.putBoolean(MainActivity.KEY_BM_PLAY, false)
-                        e.putBoolean(MainActivity.KEY_SEARCH_PLAY, false)
-                        e.putBoolean(MainActivity.KEY_NAV_PLAY, false)
-                        e.putBoolean("reading_jump_play_detail", false)
-                    }
-                    2 -> {
-                        for (k in jumpPlayKeys) e.putBoolean(k, false)
-                        e.putBoolean("reading_jump_play_detail", false)
-                    }
-                    else -> e.putBoolean("reading_jump_play_detail", true)
                 }
-                e.apply()
                 Diag.log(act, "reading", "«Чтение»: читать сразу после перехода — ${jumpPlayLabel()}")
                 d.dismiss()
                 rebuildCurrentGroup()
@@ -1355,7 +1365,7 @@ class SettingsActivity(private val act: SectionActivity) {
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 val v = valueOf(progress)
-                prefs.edit().putFloat(key, v).apply()
+                prefs.edit { putFloat(key, v) }
                 apply(v)
                 announce(v)
                 label.text = getString(labelRes, rateLabel(v))
@@ -1401,7 +1411,7 @@ class SettingsActivity(private val act: SectionActivity) {
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 val v = progress / 100f
-                prefs.edit().putFloat(key, v).apply()
+                prefs.edit { putFloat(key, v) }
                 apply(v)
                 announce(progress)
                 label.text = getString(labelRes, progress)
@@ -1618,7 +1628,7 @@ class SettingsActivity(private val act: SectionActivity) {
         MaterialAlertDialogBuilder(act)
             .setTitle(if (forward) R.string.jump_fwd_dialog else R.string.jump_back_dialog)
             .setSingleChoiceItems(labels, checked) { d, which ->
-                prefs.edit().putInt(key, MainActivity.JUMP_STEPS[which]).apply()
+                prefs.edit { putInt(key, MainActivity.JUMP_STEPS[which]) }
                 d.dismiss()
                 refreshRows()
             }
@@ -1756,7 +1766,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 ),
                 cur,
             ) { d, which ->
-                prefs.edit().putString(key, values[which]).apply()
+                prefs.edit { putString(key, values[which]) }
                 d.dismiss()
                 refreshRows()
             }
@@ -1805,7 +1815,7 @@ class SettingsActivity(private val act: SectionActivity) {
         MaterialAlertDialogBuilder(act)
             .setTitle(title)
             .setSingleChoiceItems(labels, idx) { d, which ->
-                prefs.edit().putString(key, MainActivity.GESTURE_ACTIONS[which].first).apply()
+                prefs.edit { putString(key, MainActivity.GESTURE_ACTIONS[which].first) }
                 d.dismiss()
                 refreshRows()
             }
@@ -1832,10 +1842,12 @@ class SettingsActivity(private val act: SectionActivity) {
                     ),
                     startIndex(),
                 ) { d, which ->
-                    prefs.edit().putString(
+                    prefs.edit {
+                        putString(
                         MainActivity.KEY_START,
                         if (which == 0) MainActivity.START_LIBRARY else MainActivity.START_LAST,
-                    ).apply()
+                    )
+                    }
                     d.dismiss()
                     refreshRows()
                 }
@@ -1853,10 +1865,12 @@ class SettingsActivity(private val act: SectionActivity) {
                     ),
                     if (prefs.getString(MainActivity.KEY_EXIT, MainActivity.EXIT_LIBRARY) == MainActivity.EXIT_LIBRARY) 0 else 1,
                 ) { d, which ->
-                    prefs.edit().putString(
+                    prefs.edit {
+                        putString(
                         MainActivity.KEY_EXIT,
                         if (which == 0) MainActivity.EXIT_LIBRARY else MainActivity.EXIT_DESKTOP,
-                    ).apply()
+                    )
+                    }
                     d.dismiss()
                     refreshRows()
                 }
@@ -1879,7 +1893,7 @@ class SettingsActivity(private val act: SectionActivity) {
             MaterialAlertDialogBuilder(act)
                 .setTitle(R.string.play_long_dialog)
                 .setSingleChoiceItems(playLongOptions.map { it.first }.toTypedArray(), checked) { d, which ->
-                    prefs.edit().putString(MainActivity.KEY_PLAY_LONG, playLongOptions[which].second).apply()
+                    prefs.edit { putString(MainActivity.KEY_PLAY_LONG, playLongOptions[which].second) }
                     d.dismiss()
                     refreshRows()
                 }
@@ -2025,10 +2039,12 @@ class SettingsActivity(private val act: SectionActivity) {
                     OPDS_READABLE_FORMATS.map { it.second }.toTypedArray(),
                     dlFormatIndex(),
                 ) { d, which ->
-                    prefs.edit().putString(
+                    prefs.edit {
+                        putString(
                         OpdsPrefs.KEY_DL_FMT,
                         OPDS_READABLE_FORMATS[which].first,
-                    ).apply()
+                    )
+                    }
                     d.dismiss()
                     refreshRows()
                 }
@@ -2375,7 +2391,7 @@ class SettingsActivity(private val act: SectionActivity) {
             isChecked = prefs.getBoolean(key, def)
             isClickable = true
             setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(key, checked).apply()
+                prefs.edit { putBoolean(key, checked) }
             }
             setPadding(dp(4), dp(2), dp(4), dp(2))
         }
@@ -2409,7 +2425,7 @@ class SettingsActivity(private val act: SectionActivity) {
             isChecked = prefs.getBoolean(key, def)
             isClickable = true
             setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(key, checked).apply()
+                prefs.edit { putBoolean(key, checked) }
                 onChange?.invoke(checked)
             }
             setPadding(dp(4), dp(2), dp(4), dp(2))
@@ -2606,7 +2622,7 @@ class SettingsActivity(private val act: SectionActivity) {
         val tree = treeUri()
         folderRow?.text = valueLine(
             getString(R.string.folder_title),
-            if (tree == null) getString(R.string.folder_none) else folderLabel(Uri.parse(tree))
+            if (tree == null) getString(R.string.folder_none) else folderLabel(tree.toUri())
         )
         val extraN = ScanFolders.list(act).size
         scanFoldersRow?.text = valueLine(
@@ -2788,14 +2804,14 @@ class SettingsActivity(private val act: SectionActivity) {
                     requestPhonePerm()
                     return@setSingleChoiceItems
                 }
-                val e = prefs.edit()
-                if (which == 0) {
-                    e.putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_STOP)
-                } else {
-                    e.putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_CONTINUE)
-                    e.putString(MainActivity.KEY_AFTER_CALL_REWIND, rewinds[which - 1])
+                prefs.edit {
+                    if (which == 0) {
+                        putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_STOP)
+                    } else {
+                        putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_CONTINUE)
+                        putString(MainActivity.KEY_AFTER_CALL_REWIND, rewinds[which - 1])
+                    }
                 }
-                e.apply()
                 Diag.log(act, "reading", "«Чтение»: после звонка — ${afterCallLabel()}")
                 d.dismiss()
                 rebuildCurrentGroup()
@@ -2826,7 +2842,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 ),
                 cur,
             ) { d, which ->
-                prefs.edit().putString(MainActivity.KEY_START_REWIND, values[which]).apply()
+                prefs.edit { putString(MainActivity.KEY_START_REWIND, values[which]) }
                 d.dismiss()
                 rebuildCurrentGroup()
             }
@@ -2858,7 +2874,7 @@ class SettingsActivity(private val act: SectionActivity) {
             .setTitle(R.string.net_retries_title)
             .setSingleChoiceItems(labels, cur - 1) { d, which ->
                 val n = which + 1
-                prefs.edit().putInt(MainActivity.KEY_NET_RETRIES, n).apply()
+                prefs.edit { putInt(MainActivity.KEY_NET_RETRIES, n) }
                 MainActivity.active?.player?.retries = n
                 d.dismiss()
                 refreshRows()
@@ -2884,7 +2900,7 @@ class SettingsActivity(private val act: SectionActivity) {
 
     private fun pickSilentLevel() {
         val cur = prefs.getInt(
-            MainActivity.KEY_SILENT_LEVEL, MainActivity.SILENT_LEVEL_DEFAULT
+            ReadingPowerPrefs.KEY_SILENT_LEVEL, ReadingPowerPrefs.SILENT_LEVEL_DEFAULT
         ).let { v -> silentLevels.indexOf(v).takeIf { it >= 0 } ?: 0 }
         val labels = arrayOf(
             getString(R.string.silent_level_1),
@@ -2897,7 +2913,7 @@ class SettingsActivity(private val act: SectionActivity) {
             .setTitle(R.string.silent_level_title)
             .setSingleChoiceItems(labels, cur) { d, which ->
                 val lvl = silentLevels[which]
-                prefs.edit().putInt(MainActivity.KEY_SILENT_LEVEL, lvl).apply()
+                prefs.edit { putInt(ReadingPowerPrefs.KEY_SILENT_LEVEL, lvl) }
                 // Поток уже идёт — пересобираем его с новой амплитудой на ходу:
                 // человек слушает гарнитуру и сразу слышит, помогло ли.
                 SilentKeepAlive.levelChanged(act)
@@ -2910,7 +2926,7 @@ class SettingsActivity(private val act: SectionActivity) {
 
     /** Название выбранного уровня — для строки-резюме. */
     private fun silentLevelLabel(): String = getString(
-        when (prefs.getInt(MainActivity.KEY_SILENT_LEVEL, MainActivity.SILENT_LEVEL_DEFAULT)) {
+        when (ReadingPowerPrefs.silentLevel(act)) {
             2 -> R.string.silent_level_2
             3 -> R.string.silent_level_3
             4 -> R.string.silent_level_4
@@ -2956,7 +2972,7 @@ class SettingsActivity(private val act: SectionActivity) {
         val next = readerBarsValues[
             (readerBarsValues.indexOf(readerBarsMode()) + 1) % readerBarsValues.size
         ]
-        prefs.edit().putInt(MainActivity.KEY_READER_BARS, next).apply()
+        prefs.edit { putInt(MainActivity.KEY_READER_BARS, next) }
         // Применяем сразу: выбрали на ходу — панель уходит или возвращается, не
         // дожидаясь следующего старта чтения.
         ReaderBars.sync()
@@ -3167,7 +3183,7 @@ class SettingsActivity(private val act: SectionActivity) {
             )
         } catch (_: Exception) {
         }
-        prefs.edit().putString(BackupStore.KEY_DIR, tree.toString()).apply()
+        prefs.edit { putString(BackupStore.KEY_DIR, tree.toString()) }
         toast(getString(R.string.backup_dir_saved))
         refreshRows()
         probeBackupDir(tree)
@@ -3263,7 +3279,7 @@ class SettingsActivity(private val act: SectionActivity) {
         }
         toast(getString(R.string.yandex_opening))
         runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(YandexDisk.loginUrl(act))))
+            startActivity(Intent(Intent.ACTION_VIEW, YandexDisk.loginUrl(act).toUri()))
         }.onFailure {
             Diag.log(act, "sync", "не открылся браузер для входа в Яндекс: ${it.message}")
             toast(getString(R.string.yandex_no_browser))
@@ -3507,11 +3523,12 @@ class SettingsActivity(private val act: SectionActivity) {
         }
         toast(getString(R.string.sync_now))
         Thread {
-            SyncStore.sync(act)
+            val result = SyncStore.sync(act.applicationContext)
             act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
                 // Текст отчёта берём из SyncStore — тот же, что ложится в строку
                 // «Последняя синхронизация»: одно место, один текст.
-                toast(SyncStore.lastResult(act) ?: getString(R.string.sync_same))
+                toast(result.error ?: SyncStore.lastResult(act) ?: getString(R.string.sync_same))
                 refreshRows()
             }
         }.start()
@@ -3548,18 +3565,17 @@ class SettingsActivity(private val act: SectionActivity) {
     }
 
     private fun importSyncFile(uri: Uri) {
-        val bytes = runCatching {
-            contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull()
-        if (bytes == null || bytes.isEmpty()) {
-            toast(getString(R.string.sync_pick_fail))
-            return
-        }
         toast(getString(R.string.sync_now))
         Thread {
-            SyncStore.importBytes(act, bytes)
+            val bytes = runCatching {
+                contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            val result = if (bytes == null || bytes.isEmpty()) null
+                else SyncStore.importBytes(act.applicationContext, bytes)
             act.runOnUiThread {
-                toast(SyncStore.lastResult(act) ?: getString(R.string.sync_same))
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                toast(if (result == null) getString(R.string.sync_pick_fail)
+                    else result.error ?: SyncStore.lastResult(act) ?: getString(R.string.sync_same))
                 refreshRows()
             }
         }.start()
@@ -3615,24 +3631,27 @@ class SettingsActivity(private val act: SectionActivity) {
         }.start()
     }
 
-    /** Восстановление: разбор файла → что внутри → блоки галочками → MERGE. */
+    /** Восстановление: чтение файла, подтверждение состава копии, слияние. */
     private fun onBackupFilePicked(uri: Uri) {
-        val bytes = runCatching {
-            contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull()
-        if (bytes == null || bytes.isEmpty()) {
-            toast(getString(R.string.backup_restore_fail, "файл не читается"))
-            return
-        }
-        val info = BackupStore.parse(act, bytes)
-        if (info == null) {
-            toast(getString(R.string.backup_bad_file))
-            return
-        }
-        if (!info.hasSettings && !info.hasBooks) {
-            toast(getString(R.string.backup_bad_file))
-            return
-        }
+        Thread {
+            val bytes = runCatching {
+                contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            val info = bytes?.let { BackupStore.parse(it) }
+            val readable = bytes != null && bytes.isNotEmpty()
+            act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                when {
+                    !readable ->
+                        toast(getString(R.string.backup_restore_fail, "файл не читается"))
+                    info == null -> toast(getString(R.string.backup_bad_file))
+                    else -> confirmBackupRestore(info)
+                }
+            }
+        }.start()
+    }
+
+    private fun confirmBackupRestore(info: BackupStore.BackupFile) {
         // 30.09.2026: галочек «что брать» больше нет — восстанавливаем всё, что
         // есть в файле. Окно остаётся подтверждением: по нему слышно, копия от
         // какого числа и что в ней лежит.
@@ -3649,16 +3668,19 @@ class SettingsActivity(private val act: SectionActivity) {
             .setTitle(R.string.backup_blocks_restore)
             .setMessage(msg)
             .setPositiveButton(R.string.backup_restore_go) { _, _ ->
-                val res = BackupStore.restore(act, bytes, info.hasSettings, info.hasBooks)
-                if (res == null) {
-                    toast(getString(R.string.backup_restore_fail, "файл повреждён"))
-                } else {
-                    toast(getString(
-                        R.string.backup_restore_result,
-                        res.booksAdded, res.booksUpdated, res.quotesAdded,
-                    ))
-                }
-                refreshRows()
+                toast(getString(R.string.backup_restoring))
+                Thread {
+                    val res = BackupStore.restore(act.applicationContext, info, info.hasSettings, info.hasBooks)
+                    act.runOnUiThread {
+                        if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                        if (res == null) {
+                            toast(getString(R.string.backup_restore_error))
+                        } else {
+                            toast(getString(R.string.backup_restore_result, res.booksAdded, res.booksUpdated, res.quotesAdded))
+                        }
+                        refreshRows()
+                    }
+                }.start()
             }
             .setNegativeButton(R.string.toc_close, null)
             .show()
@@ -3687,7 +3709,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 ),
                 cur,
             ) { d, which ->
-                prefs.edit().putString(BackupStore.KEY_AUTO, values[which]).apply()
+                prefs.edit { putString(BackupStore.KEY_AUTO, values[which]) }
                 d.dismiss()
                 refreshRows()
             }
@@ -3743,7 +3765,7 @@ class SettingsActivity(private val act: SectionActivity) {
             )
         } catch (_: Exception) {
         }
-        prefs.edit().putString(LibraryActivity.KEY_TREE, tree.toString()).apply()
+        prefs.edit { putString(LibraryActivity.KEY_TREE, tree.toString()) }
         toast(getString(R.string.folder_saved) + ". " + getString(R.string.folder_hint))
         refreshRows()
     }

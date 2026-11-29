@@ -3,6 +3,10 @@ package com.cuber.bookvoice
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.system.Os
+import android.system.OsConstants
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import java.io.File
 
 /**
@@ -29,8 +33,20 @@ internal object BookDelete {
 
     private fun prefs(c: Context) = c.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
+    /** Ссылки удаляем как записи каталога. Их содержимое находится за пределами обхода. */
+    fun deleteLocalTree(file: File): Boolean {
+        val stat = Os.lstat(file.path)
+        if (!OsConstants.S_ISDIR(stat.st_mode)) return file.delete()
+        val children = file.listFiles() ?: return false
+        var deleted = true
+        for (child in children) {
+            deleted = deleteLocalTree(child) && deleted
+        }
+        return deleted && file.delete()
+    }
+
     /** Папка книг, сопоставленная с реальным каталогом на диске. */
-    class TreePaths(val dir: File, val treeDocId: String)
+    class TreePaths(val dir: File, val treeDocId: String, val authority: String)
 
     /** Чем кончилось удаление: [removed] — запись ушла с полки, [fileGone] — файла
      *  на диске больше нет, [fileWasMissing] — файла НЕ БЫЛО УЖЕ ДО удаления
@@ -70,7 +86,7 @@ internal object BookDelete {
      *  следующей же строкой, и «очистка» окажется пустой. */
     fun book(context: Context, rec: BookRecord, withFiles: Boolean): Outcome {
         var deleted = false
-        val uri = runCatching { Uri.parse(rec.uri) }.getOrNull()
+        val uri = runCatching { rec.uri.toUri() }.getOrNull()
         val tp = treeResolver(context)
         if (withFiles && uri != null && uri.scheme == "file") {
             deleted = try {
@@ -107,7 +123,7 @@ internal object BookDelete {
         // книг так рассудить нельзя — там бывает копия в памяти приложения, до
         // которой проводником не добраться: запись убираем, как раньше.
         if (withFiles && !deleted && !fileWasMissing &&
-            (insideBooks(path, tp) || insideTree(rec.uri, treeDocId(context)))
+            (insideBooks(path, tp) || insideBookTree(context, uri))
         ) {
             // Строка в журнал, чтобы по следующему разбору сразу было видно, ЧТО
             // мы решили про файл (жалоба Сержа 19.11.2026: «всё равно не
@@ -122,27 +138,27 @@ internal object BookDelete {
         }
         // Убираем саму запись и её близнеца-дубль (другой адрес того же файла),
         // чтобы после удаления файла не осталось записи-сироты.
-        BookStore.remove(context, rec.uri)
+        val toRemove = arrayListOf(rec.uri)
+        if (path != null) {
+            BookStore.all(context).forEach { r ->
+                if (r.uri != rec.uri && diskPathOf(r.uri, tp) == path) toRemove.add(r.uri)
+            }
+        }
+        val removed = BookStore.removeAll(context, toRemove)
+        if (removed.none { it.uri == rec.uri }) {
+            return Outcome(removed = false, fileGone = deleted || fileWasMissing, fileWasMissing = fileWasMissing)
+        }
         // Синхронизация (msg6142): «здесь книги нет» само по себе между
         // устройствами не едет — оставляем метку удаления, по ней книга уйдёт с
         // полки второго устройства. Синхронизация выключена — метка не ставится.
         SyncStore.recordDelete(context, rec.name)
         // msg3081+: разобранный кэш книги больше не нужен — книги на полке нет
         // (при withFiles = false файл остаётся, но запись тоже уходит).
-        BookCache.remove(context, Uri.parse(rec.uri))
-        val twins = ArrayList<String>()
-        if (path != null) {
-            BookStore.all(context).forEach { r ->
-                if (r.uri != rec.uri && diskPathOf(r.uri, tp) == path) {
-                    BookStore.remove(context, r.uri)
-                    twins.add(r.uri)
-                }
-            }
-        }
+        removed.forEach { BookCache.remove(context, it.uri.toUri()) }
         // Прятать от скана можно только то, что осталось НАМЕРЕННО: скан нашёл бы
         // файл заново — и по своему адресу, и по адресу убранного близнеца.
         if (!withFiles) {
-            (twins + rec.uri).forEach { hideFromScan(context, it) }
+            removed.forEach { hideFromScan(context, it.uri) }
             if (path != null) hidePathFromScan(context, path)
         }
         return Outcome(removed = true, fileGone = deleted || fileWasMissing, fileWasMissing = fileWasMissing)
@@ -210,71 +226,66 @@ internal object BookDelete {
      *  Без этой проверки на телефоне без полного доступа к файлам файл не
      *  стирался, а запись всё равно снималась — и скан возвращал книгу на полку,
      *  как будто удаление не сработало. */
-    private fun insideTree(uriStr: String?, treeDocId: String?): Boolean {
-        if (uriStr == null || treeDocId == null) return false
-        val u = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
-        if (u.scheme != "content") return false
-        val doc = runCatching { DocumentsContract.getDocumentId(u) }.getOrNull() ?: return false
-        return doc == treeDocId || doc.startsWith("$treeDocId/")
-    }
-
-    /** Номер дерева выбранной папки книг — без требования полного доступа. */
-    fun treeDocId(context: Context): String? {
-        val treeStr = prefs(context).getString(LibraryActivity.KEY_TREE, null) ?: return null
-        val tree = runCatching { Uri.parse(treeStr) }.getOrNull() ?: return null
-        return runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull()
+    private fun insideBookTree(context: Context, uri: Uri?): Boolean {
+        if (uri?.scheme != "content") return false
+        val treeStr = prefs(context).getString(LibraryActivity.KEY_TREE, null) ?: return false
+        return LibraryImport.throughTree(uri, treeStr.toUri()) != null
     }
 
     /** Спрятать uri от авто-скана папки: запись удалена или склеена, но сам
      *  файл остаётся в папке — без скрытия скан вернул бы его строкой. */
+    @Synchronized
     fun hideFromScan(context: Context, uriStr: String) {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN, null) ?: emptySet()).toMutableSet()
         if (set.add(uriStr)) {
-            p.edit().putStringSet(KEY_HIDDEN, set).apply()
+            p.edit { putStringSet(KEY_HIDDEN, set) }
         }
     }
 
     /** СНЯТЬ uri с метки «не возвращать при скане» (вкладка «Файлы»,
      *  19.11.2026): человек дошёл до файла руками — значит, он ему нужен, и
      *  прежняя отметка не должна больше прятать книгу с полки. */
+    @Synchronized
     fun unhideFromScan(context: Context, uriStr: String) {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN, null) ?: emptySet()).toMutableSet()
         if (set.remove(uriStr)) {
-            p.edit().putStringSet(KEY_HIDDEN, set).apply()
+            p.edit { putStringSet(KEY_HIDDEN, set) }
         }
     }
 
     /** То же для пути файла: запись могла быть под одним адресом, а менеджер
      *  показывает файл по реальному пути. */
+    @Synchronized
     fun unhidePathFromScan(context: Context, path: String) {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN_PATHS, null) ?: emptySet()).toMutableSet()
         if (set.remove(path)) {
-            p.edit().putStringSet(KEY_HIDDEN_PATHS, set).apply()
+            p.edit { putStringSet(KEY_HIDDEN_PATHS, set) }
         }
     }
 
     /** Спрятать от авто-скана сам файл (по реальному пути на диске): пригодится,
      *  когда запись могла быть под одним адресом, а скан встречает файл под
      *  другим (content://-документ вместо удалённой file://-записи). */
+    @Synchronized
     private fun hidePathFromScan(context: Context, path: String) {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN_PATHS, null) ?: emptySet()).toMutableSet()
         if (set.add(path)) {
-            p.edit().putStringSet(KEY_HIDDEN_PATHS, set).apply()
+            p.edit { putStringSet(KEY_HIDDEN_PATHS, set) }
         }
     }
 
     fun treeResolver(context: Context): TreePaths? {
         val treeStr = prefs(context).getString(LibraryActivity.KEY_TREE, null) ?: return null
         if (!AllFiles.granted(context)) return null
-        val tree = runCatching { Uri.parse(treeStr) }.getOrNull() ?: return null
+        val tree = runCatching { treeStr.toUri() }.getOrNull() ?: return null
         val dir = AllFiles.resolveDir(tree) ?: return null
         val docId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull()
             ?: return null
-        return TreePaths(dir, docId)
+        return TreePaths(dir, docId, tree.authority ?: return null)
     }
 
     /** Реальный путь файла на диске по uri записи, если файл лежит в выбранной
@@ -282,17 +293,18 @@ internal object BookDelete {
      *  относительный путь документа. Чужой uri (не наша папка, сторонний
      *  провайдер) — null, такой файл сравнить с другими нельзя. */
     fun diskPathOf(uriStr: String, tp: TreePaths): String? {
-        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return null
+        val uri = runCatching { uriStr.toUri() }.getOrNull() ?: return null
         return try {
             when (uri.scheme) {
                 "file" -> uri.path?.let { File(it).canonicalPath }
                 "content" -> {
+                    if (uri.authority != tp.authority) return null
                     val doc = DocumentsContract.getDocumentId(uri) ?: return null
-                    val prefix = tp.treeDocId + "/"
+                    val prefix = if (tp.treeDocId.endsWith(':')) tp.treeDocId else tp.treeDocId + "/"
                     if (!doc.startsWith(prefix)) return null
-                    var rel = doc.substring(prefix.length)
-                    if (rel.contains("%")) rel = Uri.decode(rel)
-                    File(tp.dir, rel).canonicalPath
+                    val canonicalRoot = tp.dir.canonicalPath
+                    val file = File(tp.dir, doc.substring(prefix.length)).canonicalPath
+                    file.takeIf { it.startsWith(canonicalRoot + File.separator) }
                 }
                 else -> null
             }

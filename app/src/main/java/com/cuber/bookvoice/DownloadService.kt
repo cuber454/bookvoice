@@ -15,6 +15,7 @@ import android.os.Looper
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.io.File
 
 /**
  * Скачивание книги из сетевого каталога (0.4.83, msg7004).
@@ -189,6 +190,7 @@ class DownloadService : Service() {
     @Volatile
     private var cancelled = false
 
+    private var destroyed = false
     private var currentTitle: String? = null
     private val main = Handler(Looper.getMainLooper())
     private lateinit var nm: NotificationManager
@@ -220,7 +222,7 @@ class DownloadService : Service() {
         // «Убрать» на карточке итога: снимаем её и больше ничего не делаем.
         if (intent?.action == ACTION_DISMISS) {
             nm.cancel(NOTIF_DONE_ID)
-            stopSelf()
+            if (!busyState) stopSelf()
             return START_NOT_STICKY
         }
         // Пакет: «скачать весь список» (20.11.2026). 23.11.2026 (Серж: «несколько
@@ -373,7 +375,7 @@ class DownloadService : Service() {
         val placed = res.getOrNull()
         val err = res.exceptionOrNull()
 
-        main.post {
+        postWhileActive {
             // Одиночная книга кончилась. Снимать передний план и убивать службу
             // будем только если очередь пачек пуста — иначе следующая возьмёт
             // карточку себе (23.11.2026).
@@ -447,22 +449,28 @@ class DownloadService : Service() {
      *  книга объявляет их словами, пачка пишет в журнал и идёт дальше. */
     private fun runOne(spec: Spec): DownloadStore.Placed {
         var lastPct = -2
-        val fetch = OpdsNet.fetchProgress(
-            this, spec.fmt.url, "*/*",
-            onProgress = { read, total ->
-                val pct = if (total > 0) {
-                    (read * 100 / total).toInt().coerceIn(0, 100)
-                } else {
-                    -1
-                }
-                if (pct != lastPct) {
-                    lastPct = pct
-                    publishProgress(pct)
-                }
-            },
-            isCancelled = { cancelled },
-        )
-        val placed = DownloadStore.write(this, spec.title, spec.fmt, fetch.bytes, spec.sub)
+        val downloaded = File.createTempFile("opds-", ".part", cacheDir)
+        val placed = try {
+            OpdsNet.downloadTo(
+                this, spec.fmt.url, "*/*", downloaded,
+                onProgress = { read, total ->
+                    val pct = if (total > 0) {
+                        (read * 100 / total).toInt().coerceIn(0, 100)
+                    } else {
+                        -1
+                    }
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        publishProgress(pct)
+                    }
+                },
+                isCancelled = { cancelled },
+            )
+            if (cancelled) throw DownloadCancelled()
+            DownloadStore.write(this, spec.title, spec.fmt, downloaded, spec.sub)
+        } finally {
+            downloaded.delete()
+        }
         BookStore.upsert(this, BookRecord(
             uri = placed.uri,
             name = placed.name,
@@ -502,14 +510,14 @@ class DownloadService : Service() {
                 if (cancelled) break
                 // Страницу просим ДВАЖДЫ (22.11.2026, разговор с Сержем про
                 // «обход прервался: timeout»): медленное зеркало не всегда
-                // укладывается в 45 секунд с первого захода, а сдавать весь
+                // укладывается в сетевой таймаут с первого захода, а сдавать весь
                 // хвост списка из-за одной страницы — терять книги.
-                var f: OpdsNet.Fetch? = null
+                var page: OpdsFeed? = null
                 var pageErr: Throwable? = null
                 for (attempt in 1..2) {
                     if (cancelled) break
                     try {
-                        f = OpdsNet.get(this, url, acceptFeed)
+                        page = OpdsNet.feed(this, url, acceptFeed, discoverSearch = false)
                         pageErr = null
                         break
                     } catch (e: Throwable) {
@@ -520,8 +528,8 @@ class DownloadService : Service() {
                     }
                 }
                 if (cancelled) break
-                if (f == null) { listFail = pageErr; break }
-                val feed = OpdsParser.parse(f.finalUrl, f.bytes)
+                if (page == null) { listFail = pageErr; break }
+                val feed = page
                 if (pages == 0 && feed.title.isNotBlank()) {
                     // Заголовок ленты — но флибуста подписывает страницы служебно:
                     // «Книги автора Имя», «Произведения серии «Название»». Имя
@@ -615,10 +623,9 @@ class DownloadService : Service() {
             // Пачка упёрлась во вход: окно спросит логин само (человек тут же
             // повторит долгое), службы к тому моменту быть не должно.
             val e = listFail as OpdsNeedLogin
-            val w = watcher
-            if (w != null) {
+            if (watcher != null) {
                 // Все зовы наблюдателя — в главном потоке (правило Watcher).
-                main.post { w.onNeedLogin(e.url) }
+                postWhileActive { watcher?.onNeedLogin(e.url) }
                 finishWith("вход", failed = true, quiet = true)
             } else {
                 finishWith(getString(R.string.dl_need_login), failed = true)
@@ -636,10 +643,6 @@ class DownloadService : Service() {
             finishWith(msg, failed = listFail != null)
             return
         }
-        batchLabelState = name
-        batchTotalState = specs.size
-        batchDoneState = 0
-        currentTitle = name
         Diag.log(this, "opds", "пачка «$name»: качаю ${specs.size} книг")
         val nStr = resources.getQuantityString(R.plurals.catalog_batch_n, specs.size, specs.size)
         // Тост — с главного потока: у рабочего нет Looper, Toast там падает.
@@ -649,7 +652,13 @@ class DownloadService : Service() {
             // Coollib-уроки (22.11.2026): часть списка каталог не отдаёт вовсе —
             // человек слышит это сразу, а не гадает потом.
             if (noFile > 0) " " + getString(R.string.catalog_batch_nofile_more, noFile) else ""
-        main.post { toast(goMsg) }
+        postWhileActive {
+            batchLabelState = name
+            batchTotalState = specs.size
+            batchDoneState = 0
+            currentTitle = name
+            toast(goMsg)
+        }
         downloadAll(name, specs)
     }
 
@@ -750,10 +759,13 @@ class DownloadService : Service() {
         val disp = specs.firstOrNull()?.sub?.replace("/", " — ") ?: name
         for ((i, s) in specs.withIndex()) {
             if (cancelled) break
-            batchDoneState = i + 1
-            currentTitle = getString(R.string.catalog_batch_card, name, i + 1, specs.size)
-            progressState = -1
-            nm.notify(NOTIF_ID, buildRunning(currentTitle!!, -1))
+            postWhileActive {
+                val title = getString(R.string.catalog_batch_card, name, i + 1, specs.size)
+                batchDoneState = i + 1
+                currentTitle = title
+                progressState = -1
+                nm.notify(NOTIF_ID, buildRunning(title, -1))
+            }
             val r = runCatching { runOne(s) }
             if (r.isSuccess) {
                 done++
@@ -785,7 +797,7 @@ class DownloadService : Service() {
             head.append(getString(R.string.catalog_batch_cancelled, done, specs.size))
         }
         Diag.log(this, "opds", "пачка итог: $head")
-        main.post { finishWith(head.toString(), failed = failed > 0 || needLogin, doneCard = true) }
+        finishWith(head.toString(), failed = failed > 0 || needLogin, doneCard = true)
     }
 
     /** Общий конец пачки: показать итог и либо позвать следующую из очереди,
@@ -800,12 +812,12 @@ class DownloadService : Service() {
         doneCard: Boolean = false,
         quiet: Boolean = false,
     ) {
-        main.post {
+        postWhileActive {
             if (!quiet) {
                 toast(msg)
                 if (failed) Vibra.error(this) else Vibra.confirm(this)
             }
-            if (jobEnded() != null) return@post
+            if (jobEnded() != null) return@postWhileActive
             runningState = false
             batchUrlState = null
             batchLabelState = null
@@ -826,11 +838,15 @@ class DownloadService : Service() {
     }
     /** Ход загрузки: уведомление и окно. Вслух не читаем ничего — иначе вехи
      *  перебивают чтение книги (msg1264 их объявлял, 0.4.83 убрал). */
-    private fun publishProgress(pct: Int) {
+    private fun publishProgress(pct: Int) = postWhileActive {
+        val title = currentTitle ?: return@postWhileActive
         progressState = pct
-        val title = currentTitle ?: return
         nm.notify(NOTIF_ID, buildRunning(title, pct))
         watcher?.onProgress(pct)
+    }
+
+    private fun postWhileActive(action: () -> Unit) {
+        main.post { if (!destroyed) action() }
     }
 
     private fun buildRunning(title: String, pct: Int): Notification {
@@ -933,6 +949,9 @@ class DownloadService : Service() {
      *  врать: окно по нему гасит кнопки и подписывает прогресс, и если оно
      *  откроется уже после, «идёт загрузка» повисло бы навсегда. */
     override fun onDestroy() {
+        destroyed = true
+        cancelled = true
+        main.removeCallbacksAndMessages(null)
         runningState = false
         progressState = -1
         bookUrlState = null

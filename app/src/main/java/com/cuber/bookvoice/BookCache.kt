@@ -94,9 +94,9 @@ object BookCache {
         val file: String,
         val size: Long,
         val mtime: Long,
-        var used: Long,
+        val used: Long,
         /** Объём кэш-файла в байтах (0 у записей старых версий — считаем с диска). */
-        var bytes: Long,
+        val bytes: Long,
         /** Отпечаток чисток разбора PDF ([ExpertPrefs.pdfStamp], 09.10.2026):
          *  сменили галочку в опытных настройках — разбор книги не годится. */
         val stamp: Long,
@@ -117,19 +117,24 @@ object BookCache {
         ExpertPrefs.pdfStamp(context) * 31L + ParsePrefs.stamp(context)
 
     private fun indexFile(context: Context): File = File(dir(context), "index.json")
+    private var activeIndex: Pair<File, List<Entry>>? = null
+    private var clearVersion = 0L
 
     private fun loadIndex(context: Context): MutableList<Entry> {
         val f = indexFile(context)
+        activeIndex?.takeIf { it.first == f }?.let { return it.second.toMutableList() }
         if (!f.exists()) return ArrayList()
         return runCatching {
             val arr = JSONArray(f.readText())
             val out = ArrayList<Entry>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val fileName = o.getString("f")
+                if (File(fileName).name != fileName || !fileName.endsWith(".bv")) continue
                 out.add(
                     Entry(
                         o.getString("uri"),
-                        o.getString("f"),
+                        fileName,
                         o.optLong("sz"),
                         o.optLong("mt"),
                         o.optLong("used"),
@@ -139,11 +144,12 @@ object BookCache {
                     )
                 )
             }
+            activeIndex = f to out.toList()
             out
         }.getOrElse { ArrayList() }
     }
 
-    private fun saveIndex(context: Context, list: List<Entry>) {
+    private fun saveIndex(context: Context, list: List<Entry>): Boolean {
         val arr = JSONArray()
         list.forEach { e ->
             arr.put(
@@ -159,7 +165,15 @@ object BookCache {
                 }
             )
         }
-        runCatching { indexFile(context).writeText(arr.toString()) }
+        val f = indexFile(context)
+        return try {
+            f.writeAtomically { it.write(arr.toString()) }
+            activeIndex = f to list.toList()
+            true
+        } catch (e: Exception) {
+            Diag.log(context, "cache", "индекс разобранных книг не сохранён: ${e.message}")
+            false
+        }
     }
 
     /** Подпись файла-оригинала для инвалидации: (размер, время изменения).
@@ -185,10 +199,37 @@ object BookCache {
         val u = uri.toString()
         val (sz, mt) = signature(context, uri)
         if (sz < 0) return null
+        val entry = synchronized(this) { validEntry(context, u, sz, mt) } ?: return null
+        val result = readDoc(File(dir(context), entry.file))
+        return synchronized(this) {
+            val index = loadIndex(context)
+            val pos = index.indexOfFirst { it.uri == u && it.file == entry.file }
+            if (pos < 0) return@synchronized null
+            when (result) {
+                is Read.Ok -> {
+                    index[pos] = index[pos].copy(used = System.currentTimeMillis())
+                    saveIndex(context, index)
+                    result.doc
+                }
+                Read.Old, Read.Broken -> {
+                    if (result == Read.Old) {
+                        Diag.log(context, "cache", "разобранный текст прежней метки: ${entry.file}")
+                    }
+                    dropFile(context, index, entry.file)
+                    null
+                }
+            }
+        }
+    }
+
+    private fun validEntry(context: Context, uri: String, size: Long, mtime: Long): Entry? {
         val idx = loadIndex(context)
-        val e = idx.firstOrNull { it.uri == u } ?: return null
-        if (e.size != sz || e.mtime != mt) {
-            drop(context, idx, u)
+        val e = idx.firstOrNull { it.uri == uri } ?: return null
+        // В старом формате имя строилось из 32-битного хэша адреса.
+        if (idx.any { it.file == e.file && it.uri != uri } ||
+            e.size != size || e.mtime != mtime
+        ) {
+            dropFile(context, idx, e.file)
             return null
         }
         // Галочки разбора PDF сменились — прежний разбор книги не годится
@@ -197,7 +238,7 @@ object BookCache {
         // режим «как в файле» и три галочки частей — смена любого из них делает
         // прежний текст книги негодным.
         if (e.stamp != stamp(context)) {
-            drop(context, idx, u)
+            dropFile(context, idx, e.file)
             return null
         }
         // ПРАВИЛА разбора изменились — прежний текст книги больше не годится
@@ -210,75 +251,59 @@ object BookCache {
                 "правила разбора изменились (${e.rules} → ${PdfParser.RULES}) — " +
                     "разбираю книгу заново: ${e.file}",
             )
-            drop(context, idx, u)
+            dropFile(context, idx, e.file)
             return null
         }
         val f = File(dir(context), e.file)
         if (!f.isFile) {
-            drop(context, idx, u)
+            dropFile(context, idx, e.file)
             return null
         }
-        when (val r = readDoc(f)) {
-            is Read.Ok -> {
-                // Обращение к кэшу — свежая дата использования (LRU).
-                e.used = System.currentTimeMillis()
-                saveIndex(context, idx)
-                return r.doc
-            }
-            // Файл помечен ПРЕЖНЕЙ меткой формата: его писал разбор старой
-            // сборки. Снимаем запись и разбираем книгу заново — иначе правка
-            // правил разбора не доедет до книги (09.10.2026, сборка 253i: Серж
-            // поставил сборку с починенными колонтитулами, а книга поднялась из
-            // кэша BV5, и «З во но к дл я р од ит ел я» звучал снова).
-            Read.Old -> {
-                Diag.log(
-                    context, "cache",
-                    "разобранный текст прежней метки — разбираю книгу заново: ${e.file}",
-                )
-                drop(context, idx, u)
-                return null
-            }
-            Read.Broken -> {
-                drop(context, idx, u)
-                return null
-            }
-        }
+        return e
     }
 
     /** Сохранить разобранную книгу. Прежняя запись того же uri перезаписывается;
      *  при превышении лимита вытесняются самые давно не использовавшиеся. */
     fun put(context: Context, uri: Uri, doc: BookDocument) {
         val u = uri.toString()
+        val version = synchronized(this) { clearVersion }
         val (sz, mt) = signature(context, uri)
         if (sz < 0) return
-        val idx = loadIndex(context)
-        val old = idx.firstOrNull { it.uri == u }
-        if (old != null) {
-            runCatching { File(dir(context), old.file).delete() }
-            idx.remove(old)
+        val f = runCatching { File.createTempFile("book-", ".bv", dir(context)) }.getOrNull() ?: return
+        var committed = false
+        try {
+            if (!writeDoc(f, doc)) return
+            synchronized(this) {
+                if (version != clearVersion || !f.isFile) return
+                val idx = loadIndex(context)
+                val obsolete = idx.filter { it.uri == u }.mapTo(HashSet()) { it.file }
+                idx.removeAll { it.uri == u }
+                idx.add(
+                    0,
+                    Entry(u, f.name, sz, mt, System.currentTimeMillis(), f.length(),
+                        stamp(context), PdfParser.RULES),
+                )
+                idx.sortByDescending { it.used }
+                evict(context, idx, obsolete)
+                committed = saveIndex(context, idx)
+                if (committed) {
+                    val retained = idx.mapTo(HashSet()) { it.file }
+                    for (name in obsolete) if (name !in retained) File(dir(context), name).delete()
+                }
+            }
+        } finally {
+            if (!committed) f.delete()
         }
-        val name = Integer.toHexString(u.hashCode()) + ".bv"
-        val f = File(dir(context), name)
-        if (!writeDoc(f, doc)) return
-        idx.add(
-            Entry(
-                u, name, sz, mt, System.currentTimeMillis(), f.length(),
-                stamp(context), PdfParser.RULES,
-            )
-        )
-        idx.sortByDescending { it.used }
-        evict(context, idx)
-        saveIndex(context, idx)
     }
 
     /** Вытеснение по давности: пока не уложились в [MAX_BYTES] и [LIMIT].
      *  Последнюю запись не трогаем — иначе только что разобранная книга, которая
      *  одна больше потолка, не закэшируется вовсе. */
-    private fun evict(context: Context, idx: MutableList<Entry>) {
+    private fun evict(context: Context, idx: MutableList<Entry>, obsolete: MutableSet<String>) {
         var total = idx.sumOf { entryBytes(context, it) }
         while ((idx.size > LIMIT || total > MAX_BYTES) && idx.size > 1) {
             val victim = idx.removeAt(idx.lastIndex)
-            runCatching { File(dir(context), victim.file).delete() }
+            obsolete.add(victim.file)
             total -= entryBytes(context, victim)
         }
     }
@@ -304,6 +329,7 @@ object BookCache {
     fun budgetBytes(): Long = MAX_BYTES
 
     /** Сколько разобранных книг лежит в кэше. */
+    @Synchronized
     fun count(context: Context): Int = loadIndex(context).size
 
     /** Полная очистка кэша (строка в Настройках, msg4895). Файлы книг,
@@ -311,9 +337,11 @@ object BookCache {
      *  при следующем открытии, а обложки достанутся снова. Одна кнопка на весь
      *  кэш: и разобранный текст, и обложки полки (23.09.2026). */
     fun clearAll(context: Context) {
-        val d = dir(context)
-        var n = 0
-        d.listFiles()?.forEach { if (it.isFile && it.delete()) n++ }
+        val n = synchronized(this) {
+            clearVersion++
+            activeIndex = null
+            dir(context).listFiles()?.count { it.isFile && it.delete() } ?: 0
+        }
         Diag.log(context, "cache", "разобранный текст очищен вручную: файлов $n")
         BookCovers.clearAll(context)
     }
@@ -326,21 +354,18 @@ object BookCache {
         // не открывали), а картинка в кэше уже лежит — ранний выход ниже
         // оставил бы её сиротой.
         BookCovers.remove(context, uri)
-        val idx = loadIndex(context)
-        val old = idx.firstOrNull { it.uri == u } ?: return
-        runCatching { File(dir(context), old.file).delete() }
-        idx.remove(old)
-        saveIndex(context, idx)
+        synchronized(this) {
+            val idx = loadIndex(context)
+            val entry = idx.firstOrNull { it.uri == u } ?: return
+            dropFile(context, idx, entry.file)
+        }
     }
 
     /** Порог «дорогого» разбора — кэшируем только то, что реально заставляет ждать. */
     fun isSlow(elapsedMs: Long): Boolean = elapsedMs >= SLOW_MS
 
-    private fun drop(context: Context, idx: MutableList<Entry>, u: String) {
-        val old = idx.firstOrNull { it.uri == u } ?: return
-        runCatching { File(dir(context), old.file).delete() }
-        idx.remove(old)
-        saveIndex(context, idx)
+    private fun dropFile(context: Context, idx: List<Entry>, name: String) {
+        if (saveIndex(context, idx.filterNot { it.file == name })) File(dir(context), name).delete()
     }
 
     // ---------------- Сериализация BookDocument ----------------
@@ -357,9 +382,9 @@ object BookCache {
         FileWriter(f).use { w ->
             w.write(MAGIC)
             w.write("\n")
-            w.write(doc.title ?: "")
+            w.write(clean(doc.title ?: ""))
             w.write("\n")
-            w.write(doc.author ?: "")
+            w.write(clean(doc.author ?: ""))
             w.write("\n")
             w.write(doc.chapters.size.toString())
             w.write("\n")
@@ -396,7 +421,7 @@ object BookCache {
             val author = r.readLine()?.takeIf { it.isNotEmpty() }
             val n = r.readLine()?.toIntOrNull() ?: return Read.Broken
             if (n < 0) return Read.Broken
-            val chapters = ArrayList<Chapter>(n)
+            val chapters = ArrayList<Chapter>(n.coerceAtMost(1024))
             repeat(n) {
                 val chTitle = r.readLine()?.takeIf { it.isNotEmpty() }
                 val flags = r.readLine() ?: return Read.Broken
@@ -405,7 +430,7 @@ object BookCache {
                 val major = flags.isNotEmpty() && flags[0] == '1'
                 val nested = flags.length > 1 && flags[1] == '1'
                 val autoTitle = flags.length > 2 && flags[2] == '1'
-                val sents = ArrayList<Sentence>(nS)
+                val sents = ArrayList<Sentence>(nS.coerceAtMost(1024))
                 repeat(nS) {
                     val line = r.readLine() ?: return Read.Broken
                     val ps = line.isNotEmpty() && line[0] == '1'

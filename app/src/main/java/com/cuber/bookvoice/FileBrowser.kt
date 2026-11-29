@@ -11,10 +11,13 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -136,11 +139,13 @@ class FileBrowser(
     private var loaded = false
     private var busy = false
     /** Номер показа: фон, дочитывающий счётчики, понимает, что устарел. */
-    private var gen = 0
+    @Volatile private var gen = 0
     private var rows: List<Row> = emptyList()
     private var searchNeedle = ""
     private var searchFrom = -1
     private val dateFmt = SimpleDateFormat("dd.MM.yyyy", Locale.ROOT)
+
+    private fun formatDate(date: Long): String = synchronized(dateFmt) { dateFmt.format(Date(date)) }
 
     private fun sortMode(): Int = prefs.getInt(KEY_SORT, SORT_NAME)
 
@@ -162,6 +167,11 @@ class FileBrowser(
         else enter(currentKey, F_KEEP, announce = false)
     }
 
+    fun cancelListing() {
+        gen++
+        pendingRestart = null
+    }
+
     /** Первый показ за окно: определить доступ и войти в запомненную папку. */
     private fun start() {
         mode = when {
@@ -173,7 +183,7 @@ class FileBrowser(
             val root = Environment.getExternalStorageDirectory()
             rootKey = runCatching { root.canonicalPath }.getOrNull() ?: root.absolutePath
             homeKey = lib.treeUri()?.let { s ->
-                runCatching { AllFiles.resolveDir(Uri.parse(s))?.canonicalPath }.getOrNull()
+                runCatching { AllFiles.resolveDir(s.toUri())?.canonicalPath }.getOrNull()
             }
             val saved = prefs.getString(KEY_FOLDER, null)
             currentKey = when {
@@ -183,7 +193,7 @@ class FileBrowser(
             }
             Diag.log(act, "files", "вкладка «Файлы»: режим диска, входим в ${displayKey(currentKey)}")
         } else if (mode == MODE_SAF) {
-            tree = lib.treeUri()?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            tree = lib.treeUri()?.let { runCatching { it.toUri() }.getOrNull() }
             rootKey = tree?.let { runCatching { DocumentsContract.getTreeDocumentId(it) }.getOrNull() }
             homeKey = rootKey
             val saved = prefs.getString(KEY_FOLDER, null)
@@ -216,7 +226,7 @@ class FileBrowser(
     private fun enter(key: String?, focus: Int, announce: Boolean, fDir: String? = null) {
         if (key == null) return
         currentKey = key
-        prefs.edit().putString(KEY_FOLDER, key).apply()
+        prefs.edit { putString(KEY_FOLDER, key) }
         if (busy) {
             // Показ уже читается. Не бросаем человека: как только поток
             // закончит, перезапустим чтение текущей папки (pendingRestart).
@@ -227,6 +237,8 @@ class FileBrowser(
         busy = true
         val myGen = ++gen
         val keyIsDisk = mode == MODE_DISK
+        val order = sortMode()
+        val selectedTree = tree
         Thread {
             val out = ArrayList<Row>()
             var err: String? = null
@@ -260,8 +272,8 @@ class FileBrowser(
                         }
                         subDirs = dirs.size
                         filesN = fs.size
-                        dirs.sortWith(entryComparator({ it.name }, { it.lastModified() }))
-                        fs.sortWith(entryComparator({ it.name }, { it.lastModified() }))
+                        dirs.sortWith(entryComparator(order, { it.name }, { it.lastModified() }))
+                        fs.sortWith(entryComparator(order, { it.name }, { it.lastModified() }))
                         val root = rootKey
                         if (key != root) {
                             val parent = dir.parentFile
@@ -298,7 +310,7 @@ class FileBrowser(
                         }
                     }
                 } else {
-                    val t = tree
+                    val t = selectedTree
                     val kids = if (t == null) null else listSafChildren(t, key)
                     if (kids == null) {
                         err = "SAF-папка не открылась: $key"
@@ -309,7 +321,7 @@ class FileBrowser(
                         filesN = kids.size - subDirs
                         // Папки первыми всегда: kindOf возвращает «не папка»,
                         // и false (папка) сортируется раньше true (файл).
-                        kids.sortWith(entryComparator({ it.second.name }, { it.second.date }, { !it.first }))
+                        kids.sortWith(entryComparator(order, { it.second.name }, { it.second.date }, { !it.first }))
                         if (key != rootKey) {
                             val parent = safParent(key)
                             out.add(Row(KIND_PARENT,
@@ -344,6 +356,7 @@ class FileBrowser(
             val hiddenCnt = hiddenN
             act.runOnUiThread {
                 busy = false
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
                 pendingRestart?.let { pr ->
                     pendingRestart = null
                     if (lib.currentFilterMode() == LibraryActivity.FILTER_FILES) {
@@ -389,22 +402,22 @@ class FileBrowser(
 
     /** Общий порядок строк: папки первыми, внутри — выбранный режим. */
     private fun <T> entryComparator(
+        order: Int,
         nameOf: (T) -> String,
         dateOf: (T) -> Long,
         kindOf: (T) -> Boolean = { false },
-    ): Comparator<T> = Comparator { a, b ->
-        val byKind = kindOf(a).compareTo(kindOf(b))
-        if (byKind != 0) return@Comparator byKind
-        when (sortMode()) {
-            SORT_NEW -> {
-                val c = dateOf(b).compareTo(dateOf(a))
-                if (c != 0) c else nameKey(nameOf(a)).compareTo(nameKey(nameOf(b)))
+    ): Comparator<T> {
+        val names = HashMap<T, String>()
+        val dates = HashMap<T, Long>()
+        return Comparator { a, b ->
+            val byKind = kindOf(a).compareTo(kindOf(b))
+            if (byKind != 0) return@Comparator byKind
+            if (order == SORT_NEW || order == SORT_OLD) {
+                val date = dates.getOrPut(a) { dateOf(a) }.compareTo(dates.getOrPut(b) { dateOf(b) })
+                if (date != 0) return@Comparator if (order == SORT_OLD) date else -date
             }
-            SORT_OLD -> {
-                val c = dateOf(a).compareTo(dateOf(b))
-                if (c != 0) c else nameKey(nameOf(a)).compareTo(nameKey(nameOf(b)))
-            }
-            else -> nameKey(nameOf(a)).compareTo(nameKey(nameOf(b)))
+            names.getOrPut(a) { nameKey(nameOf(a)) }
+                .compareTo(names.getOrPut(b) { nameKey(nameOf(b)) })
         }
     }
 
@@ -413,19 +426,21 @@ class FileBrowser(
     /** Вторым проходом считаем книжные файлы внутри подпапок и обновляем
      *  подписи строк. Общий бюджет посещений на весь проход. */
     private fun countPass(myGen: Int, shown: List<Row>) {
-        val dirRows = shown.filter { it.kind == KIND_DIR }
+        val selectedTree = tree
+        val disk = mode == MODE_DISK
+        val cancelled = { myGen != gen }
         Thread {
             var budget = COUNT_BUDGET
             val updates = ArrayList<Pair<Int, String>>()
-            for (row in dirRows) {
-                val idx = shown.indexOf(row)
-                if (budget <= 0) break
-                val res = if (mode == MODE_DISK) {
+            for ((idx, row) in shown.withIndex()) {
+                if (budget <= 0 || cancelled()) break
+                if (row.kind != KIND_DIR) continue
+                val res = if (disk) {
                     val f = row.file ?: continue
-                    countDisk(f, budget)
+                    countDisk(f, budget, cancelled)
                 } else {
                     val k = row.key ?: continue
-                    countSaf(k, budget)
+                    countSaf(k, budget, cancelled, selectedTree)
                 }
                 budget -= res.visited
                 val text = if (res.over || res.count > COUNT_CAP) act.getString(R.string.files_many)
@@ -448,14 +463,15 @@ class FileBrowser(
 
     /** Рекурсивный счёт книжных файлов на диске. Скрытые от скана файлы тоже
      *  считаются: менеджер показывает реальность, а не реестр. */
-    private fun countDisk(dir: File, budget: Int): Counted {
+    private fun countDisk(dir: File, budget: Int, cancelled: () -> Boolean = { false }): Counted {
         var visited = 0
         var count = 0
         var over = false
         fun walk(d: File, depth: Int) {
-            if (over) return
+            if (over || cancelled()) return
             val kids = d.listFiles() ?: return
             for (f in kids) {
+                if (cancelled()) return
                 if (f.name.startsWith(".")) continue
                 visited++
                 if (visited > budget || depth > COUNT_DEPTH) { over = true; return }
@@ -467,15 +483,18 @@ class FileBrowser(
         return Counted(count, visited, over)
     }
 
-    private fun countSaf(docId: String, budget: Int): Counted {
-        val t = tree ?: return Counted(0, 0, false)
+    private fun countSaf(
+        docId: String, budget: Int, cancelled: () -> Boolean = { false }, selectedTree: Uri? = tree,
+    ): Counted {
+        val t = selectedTree ?: return Counted(0, 0, false)
         var visited = 0
         var count = 0
         var over = false
         fun walk(id: String, depth: Int) {
-            if (over) return
+            if (over || cancelled()) return
             val kids = listSafChildren(t, id) ?: return
             for ((isDir, info) in kids) {
+                if (cancelled()) return
                 if (info.name.startsWith(".")) continue
                 visited++
                 if (visited > budget || depth > COUNT_DEPTH) { over = true; return }
@@ -583,8 +602,10 @@ class FileBrowser(
         if (seen != null && seen.isShown) {
             TabNav.a11yFocusBook(seen)
         } else {
+            val generation = gen
             list.scrollToPosition(idx)
             list.postDelayed({
+                if (generation != gen || list.adapter !== adapter || !list.isAttachedToWindow) return@postDelayed
                 val v = lm.findViewByPosition(idx)
                 if (v != null && v.isShown) TabNav.a11yFocusBook(v)
             }, 250)
@@ -629,7 +650,7 @@ class FileBrowser(
     }
 
     private fun uriTailName(uriStr: String): String? {
-        val u = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return null
+        val u = runCatching { uriStr.toUri() }.getOrNull() ?: return null
         val p = u.path?.substringAfterLast('/') ?: return null
         val clean = Uri.decode(p)
         return clean.takeIf { it.isNotBlank() && it.contains('.') }
@@ -657,7 +678,7 @@ class FileBrowser(
 
     /** Ключ папки, где лежит файл записи, в терминах текущего режима обхода. */
     private fun folderKeyOfRecord(rec: BookRecord): String? {
-        val u = runCatching { Uri.parse(rec.uri) }.getOrNull() ?: return null
+        val u = runCatching { rec.uri.toUri() }.getOrNull() ?: return null
         if (mode == MODE_DISK) {
             val path = when (u.scheme) {
                 "file" -> u.path
@@ -781,7 +802,7 @@ class FileBrowser(
             return
         }
         Diag.log(act, "files", "файла на полке не было, заводим запись: ${r.title}")
-        lib.openNewFileViaBrowser(Uri.parse(uriStr), r.title)
+        lib.openNewFileViaBrowser(uriStr.toUri(), r.title)
     }
 
     private fun onRowLongClick(r: Row): Boolean {
@@ -857,8 +878,9 @@ class FileBrowser(
      *  папке у внешнего носителя удаляет рекурсией; если провайдер
      *  откажет — говорим правду, файлы останутся на месте. */
     private fun deleteFolder(r: Row) {
-        val key = r.key ?: return
+        val key = r.key?.takeIf { r.kind == KIND_DIR && it != homeKey } ?: return
         val modeIsDisk = mode == MODE_DISK
+        val root = rootKey ?: return
         val t = tree
         Thread {
             var ok = false
@@ -867,18 +889,19 @@ class FileBrowser(
             try {
                 if (modeIsDisk) {
                     val d = File(key)
-                    if (!d.isDirectory) {
+                    val real = d.canonicalFile
+                    if (!d.isDirectory || real != d.absoluteFile || !real.path.startsWith(root + File.separator)) {
                         err = "папка не найдена: $key"
                     } else {
                         booksN = countDisk(d, COUNT_BUDGET).count
-                        ok = runCatching { d.deleteRecursively() }.getOrDefault(false)
+                        ok = BookDelete.deleteLocalTree(d)
                         if (!ok && err == null) err = "диск ответил «не удалось»"
                     }
                 } else {
                     if (t == null) {
                         err = "дерево SAF недоступно"
                     } else {
-                        booksN = countSaf(key, COUNT_BUDGET).count
+                        booksN = countSaf(key, COUNT_BUDGET, selectedTree = t).count
                         val u = DocumentsContract.buildDocumentUriUsingTree(t, key)
                         ok = runCatching { DocumentsContract.deleteDocument(resolver, u) }
                             .getOrDefault(false)
@@ -892,6 +915,7 @@ class FileBrowser(
             val why = err
             val n = booksN
             act.runOnUiThread {
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
                 if (done) {
                     toast(act.getString(R.string.files_dir_deleted, r.title))
                     Diag.log(act, "files", "папка удалена: «${displayKey(key)}», " +
@@ -1028,7 +1052,7 @@ class FileBrowser(
     ) {
         toast(act.getString(R.string.files_add_busy))
         Thread {
-            var added = 0
+            val records = ArrayList<BookRecord>()
             for (i in fresh.indices) {
                 if (i > 0 && i % 200 == 0) {
                     // Отчёт о ходе: тысячи файлов читают метаданные не мгновенно,
@@ -1036,8 +1060,12 @@ class FileBrowser(
                     // не зависло.
                     Diag.log(act, "files", "добавляем «${displayKey(key)}»: $i из ${fresh.size}")
                 }
-                if (lib.addFoundFileToShelf(fresh[i].uriStr, fresh[i].name)) added++
+                val file = fresh[i]
+                if (BookStore.byUri(act, file.uriStr) == null) {
+                    records.add(lib.scanRecord(file.uriStr.toUri(), file.name))
+                }
             }
+            val added = BookStore.addNew(act, records)
             act.runOnUiThread {
                 if (act.isFinishing || act.isDestroyed) return@runOnUiThread
                 val sb = StringBuilder(act.getString(R.string.files_add_done_head))
@@ -1100,7 +1128,7 @@ class FileBrowser(
             } else return null
         }
         return runCatching {
-            Uri.parse("content://$authority/tree/" + Uri.encode(docId))
+            ("content://$authority/tree/" + Uri.encode(docId)).toUri()
         }.getOrNull()
     }
 
@@ -1129,7 +1157,9 @@ class FileBrowser(
 
     private fun addFileToShelf(r: Row) {
         val uriStr = r.uri ?: return
-        val added = lib.addFoundFileToShelf(uriStr, r.rec?.name ?: r.title)
+        val added = BookStore.byUri(act, uriStr) == null && BookStore.addNew(
+            act, listOf(lib.scanRecord(uriStr.toUri(), r.rec?.name ?: r.title)),
+        ) > 0
         Diag.log(
             act, "files",
             if (added) "добавили в библиотеку: ${r.title}" else "уже в библиотеке: ${r.title}",
@@ -1154,7 +1184,7 @@ class FileBrowser(
         if (r.size > 0) sb.append(act.getString(R.string.files_info_size)).append(": ")
             .append(humanSize(r.size)).append('\n')
         if (r.date > 0) sb.append(act.getString(R.string.files_info_date)).append(": ")
-            .append(dateFmt.format(Date(r.date))).append('\n')
+            .append(formatDate(r.date)).append('\n')
         MaterialAlertDialogBuilder(act)
             .setTitle(r.title)
             .setMessage(sb.toString())
@@ -1257,7 +1287,7 @@ class FileBrowser(
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.files_sort_title)
             .setSingleChoiceItems(opts, sortMode()) { d, which ->
-                prefs.edit().putInt(KEY_SORT, which).apply()
+                prefs.edit { putInt(KEY_SORT, which) }
                 d.dismiss()
                 enter(currentKey, F_KEEP, announce = false)
             }
@@ -1270,7 +1300,7 @@ class FileBrowser(
     private fun fileSub(size: Long, date: Long, rec: BookRecord?): String {
         val parts = ArrayList<String>()
         if (size > 0) parts.add(humanSize(size))
-        if (date > 0) parts.add(dateFmt.format(Date(date)))
+        if (date > 0) parts.add(formatDate(date))
         if (rec != null) parts.add(act.getString(R.string.files_on_shelf))
         return parts.joinToString(" · ")
     }
@@ -1370,7 +1400,10 @@ class FileBrowser(
                         // Заглушка ВСЕГДА: холдер из переработки мог принести
                         // чужую картинку (то же правило, что на полке).
                         iv.setImageBitmap(source.placeholder(rec))
-                        source.request(rec) { bmp -> if (iv.tag == uriKey) iv.setImageBitmap(bmp) }
+                        val target = WeakReference(iv)
+                        source.request(rec) { bmp ->
+                            target.get()?.takeIf { it.tag == uriKey }?.setImageBitmap(bmp)
+                        }
                     }
                 } else {
                     iv.visibility = View.GONE

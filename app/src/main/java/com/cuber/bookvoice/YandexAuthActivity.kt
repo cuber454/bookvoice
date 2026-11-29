@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 
@@ -19,18 +20,17 @@ class YandexAuthActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val data = intent?.data
-        val code = data?.getQueryParameter("code")
-        if (code.isNullOrBlank()) {
-            // В адресе может стоять причина отказа — её писать можно, а вот сам
-            // адрес целиком нет: в нём бывает код.
-            Diag.log(this, "sync", "вход в Яндекс: кода нет, error=" +
-                (data?.getQueryParameter("error") ?: "не указана"))
+        val data = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data?.takeIf {
+            it.isHierarchical && it.scheme == "bookvoice" && it.authority == "oauth" && it.path.isNullOrEmpty()
+        }
+        val code = data?.getQueryParameters("code")?.singleOrNull()
+        val state = data?.getQueryParameters("state")?.singleOrNull()
+        if (code.isNullOrBlank() || state.isNullOrBlank()) {
+            Diag.log(this, "sync", "вход в Яндекс: неполный ответ на запрос")
             toast(getString(R.string.yandex_login_fail))
             finish()
             return
         }
-        val state = data.getQueryParameter("state")
         Thread {
             val fail = YandexDisk.exchange(applicationContext, code, state)
             runOnUiThread {

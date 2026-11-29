@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -40,11 +41,11 @@ object StallLog {
         val p = prefs(c) ?: return
         val count = p.getInt(KEY_COUNT, 0) + 1
         runCatching {
-            p.edit()
-                .putInt(KEY_COUNT, count)
-                .putLong(KEY_LAST, System.currentTimeMillis())
-                .putString(KEY_NOTE, note)
-                .apply()
+            p.edit {
+                putInt(KEY_COUNT, count)
+                putLong(KEY_LAST, System.currentTimeMillis())
+                putString(KEY_NOTE, note)
+            }
         }
     }
 
@@ -81,8 +82,11 @@ object StallLog {
      *  стирает и этот след (см. [Diag.clear]). */
     fun clear(c: Context) {
         runCatching {
-            prefs(c)?.edit()
-                ?.remove(KEY_COUNT)?.remove(KEY_LAST)?.remove(KEY_NOTE)?.apply()
+            prefs(c)?.edit {
+                remove(KEY_COUNT)
+                remove(KEY_LAST)
+                remove(KEY_NOTE)
+            }
         }
     }
 

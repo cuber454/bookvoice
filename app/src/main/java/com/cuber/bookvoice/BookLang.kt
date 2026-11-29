@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 import java.text.Normalizer
 
 /**
@@ -209,8 +210,6 @@ object BookLang {
 
     /** Запомнить, что про эту книгу спросили (или человек велел не спрашивать). */
     fun remember(c: Context, uri: String, lang: String?, silent: Boolean = false) {
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(key(uri), if (silent) SILENT else (lang ?: SILENT))
-            .apply()
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putString(key(uri), if (silent) SILENT else (lang ?: SILENT)) }
     }
 }

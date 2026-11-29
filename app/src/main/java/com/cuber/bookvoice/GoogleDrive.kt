@@ -4,6 +4,7 @@ import android.accounts.Account
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -54,6 +55,8 @@ object GoogleDrive {
 
     /** Аккаунт, которым вошли. Им же подписан запрос токена. */
     private const val KEY_ACCOUNT = "google_account"
+
+    internal fun isAccountKey(key: String): Boolean = key == KEY_ACCOUNT
     private const val ACCOUNT_TYPE = "com.google"
 
     private const val API = "https://www.googleapis.com/drive/v3"
@@ -65,9 +68,6 @@ object GoogleDrive {
     /** Приставка у книг, убранных с полки. Косую черту в именах не используем:
      *  у Диска имя — это имя, а не путь, и лишний риск нам не нужен. */
     private const val TRASH_PREFIX = "удалено - "
-
-    /** Имя файла синхронизации — то же, что в облачной папке и у Яндекса. */
-    private const val SYNC_NAME = SyncStore.FILE_NAME
 
     private val JSON = "application/json".toMediaType()
     private val OCTET = "application/octet-stream".toMediaType()
@@ -101,11 +101,11 @@ object GoogleDrive {
     fun user(c: Context): String? = account(c)
 
     fun saveAccount(c: Context, email: String) {
-        prefs(c).edit().putString(KEY_ACCOUNT, email).apply()
+        prefs(c).edit { putString(KEY_ACCOUNT, email) }
     }
 
     fun reset(c: Context) {
-        prefs(c).edit().remove(KEY_ACCOUNT).apply()
+        prefs(c).edit { remove(KEY_ACCOUNT) }
     }
 
     /** Есть ли на телефоне библиотека Google. Без неё вход невозможен, и об этом
@@ -183,31 +183,31 @@ object GoogleDrive {
 
     // ---------------- Файл синхронизации и книги ----------------
 
-    /** Файл синхронизации. [Text.body] == null — файла ещё нет (первый прогон),
-     *  это не ошибка, как и у Яндекса. */
-    fun read(c: Context): Text {
-        val t = token(c)
-        if (t.error != null) return t
-        val tok = t.body ?: return Text(error = c.getString(R.string.google_no_token))
-        val found = find(c, tok, SYNC_NAME)
-        if (found.error != null) return Text(error = found.error, needConsent = found.needConsent)
-        val id = found.id ?: return Text()
-        val got = media(c, tok, id)
-        return Text(body = got.body, error = got.error, needConsent = got.needConsent)
+    internal fun openSyncDocuments(c: Context): SyncDocuments {
+        val result = token(c)
+        val tok = result.body ?: throw SyncDocumentException(result.error ?: c.getString(R.string.google_no_token))
+        return syncDocuments(c, tok)
     }
 
-    /** Кладём файл синхронизации в служебную папку. null — получилось. */
-    fun write(c: Context, body: String): String? {
-        val t = token(c)
-        if (t.error != null) return t.error
-        val tok = t.body ?: return c.getString(R.string.google_no_token)
-        val found = find(c, tok, SYNC_NAME)
-        if (found.error != null) return found.error
-        val data = body.toByteArray(Charsets.UTF_8)
-        return if (found.id == null) {
-            create(c, tok, SYNC_NAME, data.toRequestBody(JSON))
-        } else {
-            update(c, tok, found.id, data.toRequestBody(JSON))
+    internal fun syncDocuments(
+        c: Context, tok: String, api: String = API, upload: String = UPLOAD, http: OkHttpClient = client,
+    ): SyncDocuments = object : SyncDocuments {
+        override fun list(): List<SyncDocument> {
+            val result = list(c, tok, prefix = SYNC_DOCUMENT_PREFIX, api = api, http = http)
+            result.error?.let { throw SyncDocumentException(it) }
+            return result.list.filter { isSyncDocument(it.name) }.map { SyncDocument(it.name, it.id) }
+        }
+
+        override fun read(document: SyncDocument): String {
+            val result = media(c, tok, document.id, api, http)
+            return result.body ?: throw SyncDocumentException(result.error ?: c.getString(R.string.sync_err_read))
+        }
+
+        override fun write(name: String, existing: SyncDocument?, text: String) {
+            val data = text.toRequestBody(JSON)
+            val error = if (existing == null) create(c, tok, name, data, upload, http)
+                else update(c, tok, existing.id, data, upload, http)
+            error?.let { throw SyncDocumentException(it) }
         }
     }
 
@@ -222,7 +222,7 @@ object GoogleDrive {
         if (all.error != null) return Items(error = all.error)
         val out = ArrayList<Entry>()
         for (f in all.list) {
-            if (f.name == SYNC_NAME || f.name.startsWith(TRASH_PREFIX)) continue
+            if (isSyncDocument(f.name) || f.name.startsWith(TRASH_PREFIX)) continue
             if (f.name.isNotBlank()) out.add(Entry(f.name, f.size))
         }
         return Items(list = out)
@@ -302,74 +302,70 @@ object GoogleDrive {
     // ---------------- Запросы к Диску ----------------
 
     /** Что нашлось по имени. [id] == null — файла нет. */
-    private class Found(val id: String? = null, val error: String? = null, val needConsent: Boolean = false)
+    private class Found(val id: String? = null, val error: String? = null)
 
     /** Один файл служебной папки, как его отдаёт Диск. */
     private class Remote(val id: String, val name: String, val size: Long)
 
     private class Listing(val list: List<Remote> = emptyList(), val error: String? = null)
 
-    /** Всё, что лежит в служебной папке приложения. Файлов там немного: наш файл
-     *  синхронизации, книги и удалённые книги. */
-    private fun list(c: Context, tok: String): Listing {
-        val url = "$API/files".toHttpUrl().newBuilder()
+    /** У запроса по имени достаточно первого совпадения; полка читает все страницы. */
+    private fun list(
+        c: Context, tok: String, name: String? = null, prefix: String? = null,
+        api: String = API, http: OkHttpClient = client,
+    ): Listing = runCatching {
+        val query = when {
+            name != null -> "name='${name.replace("\\", "\\\\").replace("'", "\\'")}' and trashed=false"
+            prefix != null -> "name contains '$prefix' and trashed=false"
+            else -> "trashed=false"
+        }
+        val base = "$api/files".toHttpUrl().newBuilder()
             .addQueryParameter("spaces", FOLDER)
-            .addQueryParameter("pageSize", "1000")
-            .addQueryParameter("fields", "files(id,name,size)")
-            .addQueryParameter("q", "trashed=false")
+            .addQueryParameter("pageSize", "100")
+            .addQueryParameter("fields", "nextPageToken,incompleteSearch,files(id,name,size)")
+            .addQueryParameter("q", query)
             .build()
-        val req = Request.Builder().url(url).header("Authorization", "Bearer $tok").build()
-        return runCatching {
-            client.newCall(req).execute().use { resp ->
+        val out = LinkedHashMap<String, Remote>()
+        val seenPages = HashSet<String>()
+        var page: String? = null
+        do {
+            val url = if (page == null) base else base.newBuilder().addQueryParameter("pageToken", page).build()
+            val req = Request.Builder().url(url).header("Authorization", "Bearer $tok").build()
+            http.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return Listing(error = c.getString(R.string.google_err, reason(body, resp.code)))
-                val arr = JSONObject(body).optJSONArray("files") ?: JSONArray()
-                val out = ArrayList<Remote>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val id = o.optString("id")
-                    val name = o.optString("name")
-                    if (id.isBlank() || name.isBlank()) continue
-                    // Размер Диск отдаёт строкой — читаем её числом.
-                    val size = o.optString("size").toLongOrNull() ?: o.optLong("size")
-                    out.add(Remote(id, name, size))
+                val payload = JSONObject(body)
+                check(!payload.optBoolean("incompleteSearch")) { "список файлов неполный" }
+                val files = if (payload.has("files")) payload.getJSONArray("files") else JSONArray()
+                for (i in 0 until files.length()) {
+                    val file = files.getJSONObject(i)
+                    val id = file.getString("id")
+                    val filename = file.getString("name")
+                    check(id.isNotBlank())
+                    val entry = Remote(id, filename, file.optLong("size").coerceAtLeast(0L))
+                    if (name != null && filename == name) return Listing(listOf(entry))
+                    if (name == null && filename.isNotBlank()) out[id] = entry
                 }
-                Listing(list = out)
+                page = payload.optString("nextPageToken").ifBlank { null }
             }
-        }.getOrElse { e -> Listing(error = c.getString(R.string.google_err, e.message ?: "")) }
-    }
+            page?.let { check(seenPages.add(it)) { "повтор страницы списка файлов" } }
+        } while (page != null)
+        Listing(list = out.values.toList())
+    }.getOrElse { e -> Listing(error = c.getString(R.string.google_err, e.message ?: "")) }
 
-    /** Ищем файл по имени. Отдельным запросом, а не общим списком: список книг
-     *  бывает и на сотню записей, а имя нужно точечно. */
     private fun find(c: Context, tok: String, name: String): Found {
-        val url = "$API/files".toHttpUrl().newBuilder()
-            .addQueryParameter("spaces", FOLDER)
-            .addQueryParameter("pageSize", "10")
-            .addQueryParameter("fields", "files(id,name)")
-            .addQueryParameter("q", "name='${name.replace("'", "\\'")}' and trashed=false")
-            .build()
-        val req = Request.Builder().url(url).header("Authorization", "Bearer $tok").build()
-        return runCatching {
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return Found(error = c.getString(R.string.google_err, reason(body, resp.code)))
-                }
-                val files = JSONObject(body).optJSONArray("files")
-                val id = if (files != null && files.length() > 0) files.getJSONObject(0).optString("id") else null
-                Found(id = id?.takeIf { it.isNotBlank() })
-            }
-        }.getOrElse { e -> Found(error = c.getString(R.string.google_err, e.message ?: "")) }
+        val result = list(c, tok, name)
+        return Found(id = result.list.firstOrNull()?.id, error = result.error)
     }
 
     /** Тело файла (alt=media) строкой: так читается файл синхронизации. */
-    private fun media(c: Context, tok: String, id: String): Text {
+    private fun media(c: Context, tok: String, id: String, api: String, http: OkHttpClient): Text {
         val req = Request.Builder()
-            .url("$API/files/$id?alt=media")
+            .url("$api/files/$id?alt=media")
             .header("Authorization", "Bearer $tok")
             .build()
         return runCatching {
-            client.newCall(req).execute().use { resp ->
+            http.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) Text(body = resp.body?.string().orEmpty())
                 else Text(error = c.getString(R.string.google_err, "HTTP ${resp.code}"))
             }
@@ -378,7 +374,10 @@ object GoogleDrive {
 
     /** Новый файл: описание и содержимое одним запросом (multipart/related) —
      *  Диск создаёт такой файл сразу с телом. */
-    private fun create(c: Context, tok: String, name: String, data: RequestBody): String? {
+    private fun create(
+        c: Context, tok: String, name: String, data: RequestBody,
+        upload: String = UPLOAD, http: OkHttpClient = client,
+    ): String? {
         val meta = JSONObject()
             .put("name", name)
             .put("parents", JSONArray().put(FOLDER))
@@ -388,13 +387,13 @@ object GoogleDrive {
             .addPart(meta.toRequestBody(JSON))
             .addPart(data)
             .build()
-        val url = "$UPLOAD/files".toHttpUrl().newBuilder()
+        val url = "$upload/files".toHttpUrl().newBuilder()
             .addQueryParameter("uploadType", "multipart")
             .addQueryParameter("fields", "id")
             .build()
         val req = Request.Builder().url(url).post(body).header("Authorization", "Bearer $tok").build()
         return runCatching {
-            client.newCall(req).execute().use { resp ->
+            http.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) null
                 else c.getString(R.string.google_err, reason(resp.body?.string().orEmpty(), resp.code))
             }
@@ -402,14 +401,17 @@ object GoogleDrive {
     }
 
     /** Новое содержимое уже существующего файла. */
-    private fun update(c: Context, tok: String, id: String, data: RequestBody): String? {
-        val url = "$UPLOAD/files/$id".toHttpUrl().newBuilder()
+    private fun update(
+        c: Context, tok: String, id: String, data: RequestBody,
+        upload: String = UPLOAD, http: OkHttpClient = client,
+    ): String? {
+        val url = "$upload/files/$id".toHttpUrl().newBuilder()
             .addQueryParameter("uploadType", "media")
             .addQueryParameter("fields", "id")
             .build()
         val req = Request.Builder().url(url).patch(data).header("Authorization", "Bearer $tok").build()
         return runCatching {
-            client.newCall(req).execute().use { resp ->
+            http.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) null
                 else c.getString(R.string.google_err, reason(resp.body?.string().orEmpty(), resp.code))
             }

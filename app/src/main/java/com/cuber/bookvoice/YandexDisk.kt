@@ -2,8 +2,9 @@ package com.cuber.bookvoice
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.net.Uri
 import android.util.Base64
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -49,9 +50,6 @@ object YandexDisk {
     private const val API = "https://cloud-api.yandex.net/v1/disk/resources"
     private const val SCOPE = "cloud_api:disk.app_folder"
 
-    /** Тот же файл, что и в облачной папке: одно содержимое, два способа добраться. */
-    private val PATH = "app:/" + SyncStore.FILE_NAME
-
     /** Папка книг внутри папки приложения (msg6130). Диск сам родительскую папку
      *  не создаёт — [ensureBooks] вызывается перед первой заливкой. */
     private const val BOOKS_DIR = "app:/books"
@@ -64,6 +62,10 @@ object YandexDisk {
     private const val KEY_USER = "yandex_user"
     private const val KEY_VERIFIER = "yandex_verifier"
     private const val KEY_STATE = "yandex_state"
+    private const val PREFS = "yandex_credentials"
+
+    internal fun isAccountKey(key: String): Boolean =
+        key == KEY_TOKEN || key == KEY_USER || key == KEY_VERIFIER || key == KEY_STATE
 
     private val JSON = "application/json".toMediaType()
     private val OCTET = "application/octet-stream".toMediaType()
@@ -76,7 +78,24 @@ object YandexDisk {
     }
 
     private fun prefs(c: Context): SharedPreferences =
-        c.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    @Synchronized
+    internal fun migrateAccount(c: Context) {
+        val legacy = c.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        val keys = listOf(KEY_TOKEN, KEY_USER, KEY_VERIFIER, KEY_STATE)
+        if (keys.none { legacy.contains(it) }) return
+        val account = prefs(c)
+        val edit = account.edit()
+        for (key in keys) {
+            if (!account.contains(key)) {
+                runCatching { legacy.getString(key, null) }.getOrNull()?.let { edit.putString(key, it) }
+            }
+        }
+        if (edit.commit()) {
+            legacy.edit { keys.forEach { remove(it) } }
+        }
+    }
 
     fun token(c: Context): String? = prefs(c).getString(KEY_TOKEN, null)
 
@@ -86,21 +105,24 @@ object YandexDisk {
     /** Логин владельца — показываем его в строке, чтобы было видно, чей вход. */
     fun user(c: Context): String? = prefs(c).getString(KEY_USER, null)
 
+    @Synchronized
     fun reset(c: Context) {
-        prefs(c).edit().remove(KEY_TOKEN).remove(KEY_USER)
-            .remove(KEY_VERIFIER).remove(KEY_STATE).apply()
+        val legacy = c.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        legacy.edit { remove(KEY_TOKEN).remove(KEY_USER).remove(KEY_VERIFIER).remove(KEY_STATE) }
+        prefs(c).edit { remove(KEY_TOKEN).remove(KEY_USER).remove(KEY_VERIFIER).remove(KEY_STATE) }
     }
 
     /** Адрес страницы согласия. Открываем его системным браузером: своего экрана
      *  входа у нас нет (и пароль владельца через нас не проходит). */
+    @Synchronized
     fun loginUrl(c: Context): String {
         val verifier = randomToken(32)
         val state = randomToken(16)
-        prefs(c).edit().putString(KEY_VERIFIER, verifier).putString(KEY_STATE, state).apply()
+        prefs(c).edit { putString(KEY_VERIFIER, verifier).putString(KEY_STATE, state) }
         val challenge = base64Url(
             MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
         )
-        return Uri.parse(AUTH_URL).buildUpon()
+        return AUTH_URL.toUri().buildUpon()
             .appendQueryParameter("response_type", "code")
             .appendQueryParameter("client_id", CLIENT_ID)
             .appendQueryParameter("redirect_uri", REDIRECT)
@@ -115,14 +137,9 @@ object YandexDisk {
     /** Меняем код из адреса на токен. null — получилось; иначе текст для владельца.
      *  Код и токен в журнал не пишем никогда: журнал владелец отправляет нам. */
     fun exchange(c: Context, code: String, state: String?): String? {
-        val p = prefs(c)
-        val verifier = p.getString(KEY_VERIFIER, null)
+        if (state.isNullOrBlank()) return c.getString(R.string.yandex_login_fail)
+        val verifier = takeVerifier(c, state)
             ?: return c.getString(R.string.yandex_login_fail)
-        val expect = p.getString(KEY_STATE, null)
-        if (expect != null && state != null && expect != state) {
-            Diag.log(c, "sync", "вход в Яндекс: чужой state")
-            return c.getString(R.string.yandex_login_fail)
-        }
         return try {
             val form = FormBody.Builder()
                 .add("grant_type", "authorization_code")
@@ -133,67 +150,82 @@ object YandexDisk {
                 .build()
             val req = Request.Builder().url(TOKEN_URL).post(form).build()
             client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                val o = runCatching { JSONObject(body) }.getOrNull()
-                val token = o?.optString("access_token")?.takeIf { it.isNotBlank() }
-                if (token == null) {
-                    val why = o?.optString("error_description")?.ifBlank { null }
-                        ?: o?.optString("error")?.ifBlank { null }
-                        ?: "HTTP ${resp.code}"
-                    Diag.log(c, "sync", "вход в Яндекс: отказ ($why)")
+                if (!resp.isSuccessful) {
+                    Diag.log(c, "sync", "вход в Яндекс: HTTP ${resp.code}")
                     return c.getString(R.string.yandex_login_fail)
                 }
-                p.edit().putString(KEY_TOKEN, token)
-                    .remove(KEY_VERIFIER).remove(KEY_STATE).apply()
-                whoami(token)?.let { p.edit().putString(KEY_USER, it).apply() }
+                val token = JSONObject(resp.body?.string().orEmpty()).optString("access_token")
+                if (token.isBlank() || !completeLogin(c, state, token, whoami(token))) {
+                    return c.getString(R.string.yandex_login_fail)
+                }
                 Diag.log(c, "sync", "вход в Яндекс выполнен")
                 null
             }
         } catch (e: Exception) {
-            Diag.log(c, "sync", "вход в Яндекс: ${e.message}")
+            Diag.log(c, "sync", "вход в Яндекс: ${e.javaClass.simpleName}")
             c.getString(R.string.yandex_login_fail)
+        } finally {
+            clearState(c, state)
         }
+    }
+
+    @Synchronized
+    private fun takeVerifier(c: Context, state: String): String? {
+        val p = prefs(c)
+        if (state.isBlank() || state != p.getString(KEY_STATE, null)) return null
+        val verifier = p.getString(KEY_VERIFIER, null) ?: return null
+        p.edit { remove(KEY_VERIFIER) }
+        return verifier
+    }
+
+    @Synchronized
+    private fun completeLogin(c: Context, state: String, token: String, user: String?): Boolean {
+        val p = prefs(c)
+        if (state != p.getString(KEY_STATE, null)) return false
+        p.edit { putString(KEY_TOKEN, token).putString(KEY_USER, user).remove(KEY_STATE) }
+        return true
+    }
+
+    @Synchronized
+    private fun clearState(c: Context, state: String) {
+        val p = prefs(c)
+        if (state == p.getString(KEY_STATE, null)) p.edit { remove(KEY_STATE) }
     }
 
     /** Ответ Диска: [body] — содержимое файла (null — файла ещё нет),
      *  [error] — причина, которую показываем владельцу. */
     class Text(val body: String? = null, val error: String? = null)
 
-    /** Читаем файл синхронизации из папки приложения. */
-    fun read(c: Context): Text {
-        val t = token(c) ?: return Text(error = c.getString(R.string.yandex_no_token))
-        return try {
-            val link = fileLink(c, t, "download", PATH, missingOk = true)
-            when {
-                link.error != null -> Text(error = link.error)
-                link.body == null -> Text()
-                else -> client.newCall(Request.Builder().url(link.body).build()).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        Text(error = c.getString(R.string.yandex_err, "HTTP ${resp.code}"))
-                    } else {
-                        Text(body = resp.body?.string())
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Text(error = c.getString(R.string.yandex_err, e.message ?: ""))
-        }
+    internal fun openSyncDocuments(c: Context): SyncDocuments {
+        val token = token(c) ?: throw SyncDocumentException(c.getString(R.string.yandex_no_token))
+        return syncDocuments(c, token)
     }
 
-    /** Кладём файл синхронизации в папку приложения. null — получилось. */
-    fun write(c: Context, text: String): String? {
-        val t = token(c) ?: return c.getString(R.string.yandex_no_token)
-        return try {
-            val link = fileLink(c, t, "upload", PATH, missingOk = false)
-            if (link.error != null) return link.error
-            val href = link.body ?: return c.getString(R.string.yandex_err, "нет ссылки на загрузку")
-            val put = Request.Builder().url(href).put(text.toRequestBody(JSON)).build()
-            client.newCall(put).execute().use { resp ->
-                if (!resp.isSuccessful) return c.getString(R.string.yandex_err, "HTTP ${resp.code}")
+    internal fun syncDocuments(
+        c: Context, token: String, api: String = API, http: OkHttpClient = client,
+    ): SyncDocuments = object : SyncDocuments {
+        override fun list(): List<SyncDocument> {
+            val result = listFiles(c, token, "app:/", api, http, ::isSyncDocument)
+            result.error?.let { throw SyncDocumentException(it) }
+            return result.list.map { SyncDocument(it.name, it.name) }
+        }
+
+        override fun read(document: SyncDocument): String {
+            val link = fileLink(c, token, "download", "app:/${document.id}", api, http)
+            val href = link.body ?: throw SyncDocumentException(link.error ?: c.getString(R.string.sync_err_read))
+            return http.newCall(Request.Builder().url(href).build()).execute().use { resp ->
+                if (!resp.isSuccessful) throw SyncDocumentException(c.getString(R.string.yandex_err, "HTTP ${resp.code}"))
+                resp.body?.string() ?: throw SyncDocumentException(c.getString(R.string.sync_err_read))
             }
-            null
-        } catch (e: Exception) {
-            c.getString(R.string.yandex_err, e.message ?: "")
+        }
+
+        override fun write(name: String, existing: SyncDocument?, text: String) {
+            val link = fileLink(c, token, "upload", "app:/$name", api, http)
+            val href = link.body ?: throw SyncDocumentException(link.error ?: c.getString(R.string.sync_err_write))
+            val put = Request.Builder().url(href).put(text.toRequestBody(JSON)).build()
+            http.newCall(put).execute().use { resp ->
+                if (!resp.isSuccessful) throw SyncDocumentException(c.getString(R.string.yandex_err, "HTTP ${resp.code}"))
+            }
         }
     }
 
@@ -215,38 +247,48 @@ object YandexDisk {
      *  отдельно и по одному. */
     fun listBooks(c: Context): Items {
         val t = token(c) ?: return Items(error = c.getString(R.string.yandex_no_token))
+        return listFiles(c, t, BOOKS_DIR) { true }
+    }
+
+    private fun listFiles(
+        c: Context, token: String, dir: String, api: String = API, http: OkHttpClient = client,
+        include: (String) -> Boolean,
+    ): Items {
+        val out = LinkedHashMap<String, Entry>()
+        var offset = 0
+        var total: Int
         return try {
-            // limit по умолчанию — 20, для полки этого мало; 1000 — потолок Диска.
-            // fields сужает ответ до имени и размера: полный список тянет ещё и
-            // ссылки на каждый файл, а они нам здесь не нужны.
-            val url = Uri.parse(API).buildUpon()
-                .appendQueryParameter("path", BOOKS_DIR)
-                .appendQueryParameter("limit", "1000")
-                .appendQueryParameter("fields", "_embedded.items.name,_embedded.items.size")
-                .build()
-                .toString()
-            val req = Request.Builder().url(url).header("Authorization", "OAuth $t").build()
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                when {
-                    resp.code == 401 -> Items(error = c.getString(R.string.yandex_need_login))
-                    // Папки ещё нет (первый прогон) — книг на Диске ноль.
-                    resp.code == 404 || resp.code == 409 -> Items()
-                    !resp.isSuccessful -> Items(error = c.getString(R.string.yandex_err, reason(body, resp.code)))
-                    else -> {
-                        val arr = JSONObject(body).optJSONObject("_embedded")?.optJSONArray("items")
-                        val out = ArrayList<Entry>()
-                        if (arr != null) {
-                            for (i in 0 until arr.length()) {
-                                val o = arr.getJSONObject(i)
-                                val name = o.optString("name")
-                                if (name.isNotBlank()) out.add(Entry(name, o.optLong("size")))
-                            }
-                        }
-                        Items(list = out)
+            do {
+                val url = api.toUri().buildUpon()
+                    .appendQueryParameter("path", dir)
+                    .appendQueryParameter("limit", "1000")
+                    .appendQueryParameter("offset", offset.toString())
+                    .appendQueryParameter("sort", "name")
+                    .appendQueryParameter("fields", "_embedded.total,_embedded.items.name,_embedded.items.size,_embedded.items.type")
+                    .build()
+                    .toString()
+                val req = Request.Builder().url(url).header("Authorization", "OAuth $token").build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) return Items(error = c.getString(R.string.yandex_need_login))
+                    if (resp.code == 404 && offset == 0) return Items()
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return Items(error = c.getString(R.string.yandex_err, reason(body, resp.code)))
                     }
+                    val page = JSONObject(body).getJSONObject("_embedded")
+                    total = page.getInt("total")
+                    val items = page.getJSONArray("items")
+                    for (i in 0 until items.length()) {
+                        val item = items.getJSONObject(i)
+                        if (item.optString("type") != "file") continue
+                        val name = item.getString("name")
+                        if (include(name)) out[name] = Entry(name, item.optLong("size").coerceAtLeast(0L))
+                    }
+                    offset += items.length()
+                    check(offset >= total || items.length() > 0) { "список файлов неполный" }
                 }
-            }
+            } while (offset < total)
+            Items(list = out.values.toList())
         } catch (e: Exception) {
             Items(error = c.getString(R.string.yandex_err, e.message ?: ""))
         }
@@ -263,7 +305,7 @@ object YandexDisk {
     private fun ensureDir(c: Context, dir: String): String? {
         val t = token(c) ?: return c.getString(R.string.yandex_no_token)
         return try {
-            val url = Uri.parse(API).buildUpon()
+            val url = API.toUri().buildUpon()
                 .appendQueryParameter("path", dir)
                 .build()
                 .toString()
@@ -291,7 +333,7 @@ object YandexDisk {
     fun moveToTrash(c: Context, name: String): String? {
         val t = token(c) ?: return c.getString(R.string.yandex_no_token)
         return try {
-            val url = Uri.parse("$API/move").buildUpon()
+            val url = "$API/move".toUri().buildUpon()
                 .appendQueryParameter("from", "$BOOKS_DIR/$name")
                 .appendQueryParameter("path", "$TRASH_DIR/$name")
                 .appendQueryParameter("overwrite", "true")
@@ -319,7 +361,7 @@ object YandexDisk {
     fun uploadBook(c: Context, name: String, src: File): String? {
         val t = token(c) ?: return c.getString(R.string.yandex_no_token)
         return try {
-            val link = fileLink(c, t, "upload", "$BOOKS_DIR/$name", missingOk = false)
+            val link = fileLink(c, t, "upload", "$BOOKS_DIR/$name")
             if (link.error != null) return link.error
             val href = link.body ?: return c.getString(R.string.yandex_err, "нет ссылки на загрузку")
             // Тело берём прямо из файла: книга бывает и в сотни мегабайт, целиком
@@ -339,7 +381,7 @@ object YandexDisk {
     fun downloadBook(c: Context, name: String, dest: File): String? {
         val t = token(c) ?: return c.getString(R.string.yandex_no_token)
         return try {
-            val link = fileLink(c, t, "download", "$BOOKS_DIR/$name", missingOk = false)
+            val link = fileLink(c, t, "download", "$BOOKS_DIR/$name")
             if (link.error != null) return link.error
             val href = link.body ?: return c.getString(R.string.yandex_err, "нет ссылки на скачивание")
             client.newCall(Request.Builder().url(href).build()).execute().use { resp ->
@@ -356,20 +398,19 @@ object YandexDisk {
         }
     }
 
-    /** Ссылка на файл Диска: [op] — «download» или «upload». [missingOk] —
-     *  «файла ещё нет» (404) считаем пустым ответом, а не ошибкой: у файла
-     *  синхронизации это первый прогон, файл создаётся только сейчас. */
-    private fun fileLink(c: Context, token: String, op: String, path: String, missingOk: Boolean): Text {
-        val url = Uri.parse("$API/$op").buildUpon()
+    /** Получает подписанную ссылку на передачу содержимого файла. */
+    private fun fileLink(
+        c: Context, token: String, op: String, path: String, api: String = API, http: OkHttpClient = client,
+    ): Text {
+        val url = "$api/$op".toUri().buildUpon()
             .appendQueryParameter("path", path)
             .apply { if (op == "upload") appendQueryParameter("overwrite", "true") }
             .build()
             .toString()
         val req = Request.Builder().url(url).header("Authorization", "OAuth $token").build()
-        client.newCall(req).execute().use { resp ->
+        http.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             return when {
-                resp.code == 404 && missingOk -> Text()
                 resp.code == 401 -> Text(error = c.getString(R.string.yandex_need_login))
                 !resp.isSuccessful -> Text(error = c.getString(R.string.yandex_err, reason(body, resp.code)))
                 else -> {

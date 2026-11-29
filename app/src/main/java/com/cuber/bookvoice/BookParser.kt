@@ -4,13 +4,18 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserException
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
 import java.io.StringReader
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
+import java.util.zip.CheckedInputStream
+import java.util.zip.CRC32
 
 /**
  * Разбор книги из байтов по имени файла. Поддерживает FB2, TXT, ZIP
@@ -19,7 +24,9 @@ import java.util.zip.ZipInputStream
  */
 object BookParser {
 
-    fun parse(fileName: String, data: ByteArray): BookDocument? {
+    fun parse(fileName: String, data: ByteArray): BookDocument? = parse(fileName, data, zipDepth = 0)
+
+    private fun parse(fileName: String, data: ByteArray, zipDepth: Int): BookDocument? {
         if (data.isEmpty()) return null
         // Заметки о разборе — про ЭТУ книгу: старые значения сбили бы с толку
         // журнал (см. MainActivity.lastOpenWhy).
@@ -38,10 +45,10 @@ object BookParser {
         // разобрать как office-файл (битая подпись, чужое расширение) —
         // падаем в обычный zip, как раньше.
         if (lower.endsWith(".docx")) {
-            return tryParse { OfficeParser.parseDocx(data) } ?: tryParse { parseZip(data) }
+            return tryParse { OfficeParser.parseDocx(data) } ?: tryParse { parseZip(data, zipDepth) }
         }
         if (lower.endsWith(".odt")) {
-            return tryParse { OfficeParser.parseOdt(data) } ?: tryParse { parseZip(data) }
+            return tryParse { OfficeParser.parseOdt(data) } ?: tryParse { parseZip(data, zipDepth) }
         }
         // HTML читается как есть: текст в файле готов, снимаем разметку.
         // (.xhtml здесь — САМОСТОЯТЕЛЬНЫЙ файл; главы внутри EPUB идут другим
@@ -51,13 +58,13 @@ object BookParser {
         }
         // EPUB — тоже zip; пробуем сначала его (быстро отвалится, если внутри
         // архива нет META-INF/container.xml), иначе ищем fb2/txt как раньше.
-        if (isZip(data)) return tryParse { parseEpub(data) ?: parseZip(data) }
+        if (isZip(data)) return tryParse { parseEpub(data) ?: parseZip(data, zipDepth) }
         return when {
             lower.endsWith(".pdf") -> PdfParser.parse(data)
             lower.endsWith(".fb2") -> parseFb2(data)
             lower.endsWith(".xml") -> parseFb2(data) ?: parseTxt(decodeText(data))
             lower.endsWith(".txt") -> parseTxt(decodeText(data))
-            lower.endsWith(".zip") -> parseZip(data)
+            lower.endsWith(".zip") -> parseZip(data, zipDepth)
             else -> {
                 if (looksBinary(data)) null
                 else tryParse { parseFb2(data) } ?: parseTxt(decodeText(data))
@@ -351,6 +358,7 @@ object BookParser {
      *  бесконечно: книга в 64 МБ — это уже подозрительно (fb2 такого размера
      *  не бывает), и лучше оставить файл архивом, чем уронить приложение. */
     private const val UNPACK_MAX = 64 * 1024 * 1024
+    private const val MAX_ZIP_DEPTH = 8
 
     /** Расширения, которые бывают в упаковках каталога, и как их сохранять:
      *  `.htm` пишем как `.html`. Порядок = предпочтение (первое, что нашли,
@@ -374,7 +382,8 @@ object BookParser {
     )
 
     /**
-     * Книга внутри архива, пришедшего вместо файла: байты и расширение.
+     * Книга внутри архива, пришедшего вместо файла: записываем в [target]
+     * и возвращаем её расширение. Временный файл принадлежит вызывающему.
      *
      * Нужна там, где файл надо СОХРАНИТЬ честно, а не просто прочитать
      * ([CatalogActivity] при скачивании из каталога). flibusta помечает такие
@@ -391,28 +400,39 @@ object BookParser {
      * самом файле, а картинки мы всё равно не показываем. Служебный файл
      * `.fbd` (см. [FBD_EXT]) тоже не книга и в списке расширений его нет.
      */
-    fun unpackBookFile(data: ByteArray): Pair<ByteArray, String>? {
-        if (!isZip(data)) return null
-        var best: Pair<ByteArray, String>? = null
-        var bestRank = UNPACK_EXT.size
-        ZipInputStream(ByteArrayInputStream(data)).use { zis ->
-            var entry = nextEntry(zis)
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    val en = entry.name.lowercase(Locale.ROOT)
-                    val rank = UNPACK_EXT.indexOfFirst { en.endsWith(it.first) }
-                    if (rank in 0 until bestRank) {
-                        val bytes = readCapped(zis, UNPACK_MAX) ?: return null
-                        best = bytes to UNPACK_EXT[rank].second
-                        bestRank = rank
-                        // Верхний ранг — это FB2: лучше уже не будет.
-                        if (rank == 0) return@use
+    internal fun unpackBookFile(archive: File, target: File): String? = try {
+        ZipFile(archive).use unpack@{ zip ->
+            var best: ZipEntry? = null
+            var bestRank = UNPACK_EXT.size
+            for (entry in zip.entries()) {
+                if (entry.isDirectory) continue
+                val name = entry.name.lowercase(Locale.ROOT)
+                val rank = UNPACK_EXT.indexOfFirst { name.endsWith(it.first) }
+                if (rank !in 0 until bestRank) continue
+                best = entry
+                bestRank = rank
+                if (rank == 0) break
+            }
+            val entry = best ?: return@unpack null
+            if (entry.size > UNPACK_MAX) return@unpack null
+            val checksum = CRC32()
+            val buffer = ByteArray(64 * 1024)
+            var written = 0L
+            CheckedInputStream(zip.getInputStream(entry), checksum).use { input ->
+                target.outputStream().use { out ->
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        written += count
+                        if (written > UNPACK_MAX) return@unpack null
+                        out.write(buffer, 0, count)
                     }
                 }
-                entry = nextEntry(zis)
             }
+            UNPACK_EXT[bestRank].second.takeIf { written == entry.size && checksum.value == entry.crc }
         }
-        return best
+    } catch (_: IOException) {
+        null
     }
 
     /** Прочитать запись архива целиком, но не больше [max] байт. null — запись
@@ -438,7 +458,8 @@ object BookParser {
      * вложенный архив. Не обрывается на первом попавшемся битом файле —
      * предпочитает корректный FB2, иначе берёт первый любой удавшийся файл.
      */
-    private fun parseZip(data: ByteArray): BookDocument? {
+    private fun parseZip(data: ByteArray, depth: Int): BookDocument? {
+        if (depth >= MAX_ZIP_DEPTH) return null
         var fb2: BookDocument? = null
         var any: BookDocument? = null
         ZipInputStream(ByteArrayInputStream(data)).use { zis ->
@@ -452,17 +473,18 @@ object BookParser {
                     // аннотация, ни одной главы. Идёт он ПЕРВОЙ записью архива,
                     // разбирается как FB2 и закрывал дорогу самой книге: она
                     // открывалась пустой. Файл описания книгой не считаем.
-                    if (en.endsWith(FBD_EXT)) {
+                    val preferred = en.endsWith(".fb2") || en.endsWith(".xml")
+                    if (en.endsWith(FBD_EXT) || (any != null && !preferred)) {
                         entry = zis.nextEntry
                         continue
                     }
-                    val bytes = zis.readBytes()
+                    val bytes = readCapped(zis, UNPACK_MAX) ?: break
                     if (bytes.isEmpty()) {
                         entry = zis.nextEntry
                         continue
                     }
                     when {
-                        en.endsWith(".fb2") || en.endsWith(".xml") -> {
+                        preferred -> {
                             val d = parseFb2(bytes) ?: if (en.endsWith(".xml")) {
                                 parseTxt(decodeText(bytes))
                             } else {
@@ -470,7 +492,7 @@ object BookParser {
                             }
                             if (d != null) fb2 = d
                         }
-                        any == null -> any = tryParse { parse(entry.name, bytes) }
+                        else -> any = tryParse { parse(entry.name, bytes, depth + 1) }
                     }
                 }
                 entry = zis.nextEntry

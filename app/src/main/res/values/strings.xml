@@ -344,8 +344,8 @@
     <string name="catalog_add">Добавить библиотеку</string>
     <string name="catalog_add_ok">Добавить</string>
     <string name="catalog_added">Библиотека добавлена: %1$s</string>
-    <string name="catalog_url_dialog">Адрес библиотеки (OPDS)</string>
-    <string name="catalog_url_hint">http://flibusta.is/opds</string>
+    <string name="catalog_url_dialog">Добавить библиотеку по ссылке</string>
+    <string name="catalog_url_hint">Адрес OPDS, XML или OpenSearch</string>
     <string name="catalog_bad_url">Не похоже на адрес библиотеки — проверь ссылку</string>
     <string name="catalog_remove">Удалить библиотеку</string>
     <string name="catalog_remove_ask">Удалить библиотеку „%1$s“?</string>
@@ -398,6 +398,7 @@
     <string name="net_book_refused">Книга не скачалась: библиотека не пустила запрос. Попробуй войти в неё.</string>
     <string name="net_book_unknown">Книга не скачалась. Попробуй ещё раз.</string>
     <string name="catalog_empty_feed">Здесь пусто — попробуй другой раздел.</string>
+    <string name="catalog_search_only">Чтобы найти книгу в этой библиотеке, открой поиск.</string>
     <string name="catalog_search">Поиск в библиотеке</string>
     <string name="catalog_search_hint">Название или автор</string>
     <string name="catalog_search_ok">Найти</string>
@@ -1315,19 +1316,12 @@
     <string name="catalog_site_link">Перейти на сайт</string>
     <string name="catalog_link_fail">Не получилось открыть ссылку: %1$s</string>
     <string name="catalog_dl_settings_title">Настройки скачивания</string>
-    <string name="dl_folder_to_app">Скачивать в память приложения</string>
-    <string name="dl_folder_internal">Книги будут скачиваться в память приложения</string>
 
     <string name="exit_title">Выход из открытой книги</string>
     <string name="exit_dialog">Куда уходить кнопкой „назад“ из книги?</string>
     <string name="exit_desktop">На рабочий стол</string>
     <string name="exit_library">В список книг</string>
 
-    <string name="dl_folder_title">Куда сохранять скачанные книги</string>
-    <string name="dl_folder_none">в память приложения</string>
-    <string name="dl_folder_saved">Папка для скачиваний выбрана</string>
-    <string name="dl_folder_change">Сменить папку</string>
-    <string name="dl_folder_unwritable">Эта папка не поддерживает запись из приложения (так бывает с папками сторонних проводников, например MixPlorer). Выбери папку в системных «Файлах» или скачивай в память приложения</string>
     <string name="dl_folder_fallback">Выбранная папка не поддерживает запись — книга сохранена в память приложения. Выбери папку заново в системных «Файлах», если нужно хранить файлы в ней</string>
     <!-- msg1170/1172: «Доступ ко всем файлам» — железная запись в папки проводников -->
     <string name="all_files_title">Доступ ко всем файлам</string>
@@ -1364,7 +1358,6 @@
     <string name="lib_tabs_reset">Сбросить к стандартным</string>
     <string name="lib_tabs_reset_done">Вкладки возвращены к стандартным</string>
     <string name="lib_tabs_cannot_all">Вкладку «Все» скрыть нельзя</string>
-    <string name="lib_tabs_cannot_active">Эта вкладка сейчас открыта в Библиотеке — сначала выбери другую</string>
     <string name="lib_tabs_cannot_last">Нельзя скрыть последнюю видимую вкладку</string>
     <!-- 30.09.2026: окно вкладки открывается только когда есть что делать. Если
          делать нечего (в порядке одна вкладка) — говорим это словами, а не
@@ -1434,6 +1427,8 @@
     <string name="start_rewind_none">С места остановки</string>
     <string name="start_rewind_2">На 2 предложения раньше</string>
     <string name="start_rewind_5">На 5 предложений раньше</string>
+    <string name="replay_with_overlap_title">Воспроизведение с запасом</string>
+    <string name="replay_with_overlap_hint">Воспроизводить книгу с запасом в 5 секунд</string>
 
     <!-- msg5604: «Пауза между предложениями» — сколько тишины, которую движок
          дописывает по краям фразы, оставлять на стыке предложений. Значение в
@@ -1468,6 +1463,8 @@
     <string name="backup_bad_file">Это не похоже на копию BookVoice</string>
     <string name="backup_restore_go">Восстановить</string>
     <string name="backup_restore_fail">Не получилось восстановить: %1$s</string>
+    <string name="backup_restoring">Восстанавливаю данные из копии</string>
+    <string name="backup_restore_error">Не удалось восстановить все данные из копии</string>
     <string name="backup_auto_title">Делать копии автоматически</string>
     <string name="backup_auto_off">Выключено</string>
     <string name="backup_auto_last">последняя копия %1$s</string>
@@ -1504,6 +1501,11 @@
     <string name="sync_same">Всё уже совпадает</string>
     <string name="sync_err_no_dir">Папка синхронизации не выбрана</string>
     <string name="sync_err_write">Не получилось записать файл синхронизации в папку</string>
+    <string name="sync_err_read">Не получилось прочитать файл синхронизации</string>
+    <string name="sync_err_access">Не получилось получить доступ к данным синхронизации</string>
+    <string name="sync_busy">Синхронизация уже идёт</string>
+    <string name="sync_quotes_received">Добавлено цитат: %1$d</string>
+    <string name="sync_invalid_book_name">Недопустимое имя файла книги</string>
     <!-- 28.09.2026: место синхронизации выбирает владелец. Раньше приложение
          решало само, а подсказки оставались яндексовыми — человек читал про
          Яндекс.Диск, а файл уезжал в Google. -->
@@ -1613,8 +1615,6 @@
     <!-- 0.3.42: отмена перехода — меню «⋮ Ещё» в читалке (#101) -->
     <string name="reader_more_cd">Ещё</string>
     <string name="ui_more_title">Кнопка «Ещё»</string>
-    <string name="reader_action_back">Вернуться на предыдущее место</string>
-    <string name="reader_back_none">Нет предыдущего места — переходов ещё не было</string>
     <!-- 15.10.2026: РАЗБОР ОТКРЫТОЙ КНИГИ. Живёт ОДНИМ пунктом в меню «⋮»
          читалки (решение Сержа: «только в меню книги, когда на три точки
          нажимаешь», и «без нагромождения» — поэтому подменю, а не три пункта).
@@ -1663,7 +1663,6 @@
     <!-- 19.11.2026, просьба Сержа: «просто скажем, что синтезатор не отвечает».
          Говорит ДИКТОР (скринридер), он не зависит от движка чтения. -->
     <string name="tts_not_answering">Синтезатор не отвечает. Чтение остановил. Попробуйте нажать «Читать» ещё раз или проверьте движок и голос в настройках синтезатора.</string>
-    <string name="reader_back_done">Вернулся: %1$s</string>
 
     <!-- msg2567/2575: таймер сна в ⋮-меню читалки -->
     <string name="sleep_menu">Таймер сна</string>
@@ -1878,6 +1877,7 @@
     <string name="quotes_one_prefix">Цитата</string>
     <string name="quotes_exported">Экспортировано цитат: %1$d</string>
     <string name="quotes_export_fail">Не получилось сохранить файл</string>
+    <string name="quotes_write_fail">Не получилось сохранить изменения в цитатах</string>
 
     <!-- msg3081+: панель быстрого доступа в читалке — пять кнопок-ячеек.
          Свободные ячейки заняты недавними книгами из библиотеки (та же выборка,

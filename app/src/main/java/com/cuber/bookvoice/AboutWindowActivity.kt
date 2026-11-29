@@ -1,12 +1,12 @@
 package com.cuber.bookvoice
 
 import android.content.Intent
-import android.net.Uri
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.cuber.bookvoice.databinding.ActivityAboutBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.view.ViewGroup
+import androidx.core.net.toUri
 
 /** Окно «О программе» (msg2879-2934): короткая справка для всех — концепция,
  *  фишки, неочевидные нажатия, версия. Открывается ПОВЕРХ
@@ -160,7 +160,7 @@ class AboutWindowActivity : SectionActivity() {
         val gh = layoutInflater.inflate(R.layout.item_about_link, root, false) as TextView
         gh.text = getString(R.string.about_github)
         gh.setOnClickListener {
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL))) }
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, GITHUB_URL.toUri())) }
         }
         root.addView(gh)
 

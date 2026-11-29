@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import androidx.core.content.edit
 
 /**
  * Не давать телефону заснуть, пока идёт чтение (msg4211/4212, задача #19).
@@ -32,6 +33,7 @@ object KeepAwake {
     /** Контекст приложения — нужен, чтобы записать в лог и отпускание блокировки
      *  (в release контекста из аргументов уже нет). */
     private var appCtx: Context? = null
+    private var renewWhile: (() -> Boolean)? = null
 
     // ---------------- «Сердечный ритм» (msg4709) ----------------
 
@@ -43,11 +45,17 @@ object KeepAwake {
      *  «программа сломалась». Планировщик — на главном цикле: спит процесс,
      *  спят и отметки, а нам именно это и надо увидеть. */
     private const val BEAT_MS = 60_000L
+    private const val WAKE_LOCK_TIMEOUT_MS = 3 * BEAT_MS
     private val main = Handler(Looper.getMainLooper())
     private var beats = 0
     private val beat = object : Runnable {
         override fun run() {
             val c = appCtx ?: return
+            if (renewWhile?.invoke() != true) {
+                release()
+                return
+            }
+            renewWakeLock(c)
             beats++
             Diag.log(c, "power", "бьюсь: чтение идёт $beats мин")
             main.postDelayed(this, BEAT_MS)
@@ -56,83 +64,85 @@ object KeepAwake {
 
     /** Взять блокировку — зовётся на каждом старте чтения. Повторные вызовы
      *  безвредны: держим одну и ту же блокировку. */
-    fun acquire(c: Context) {
+    fun acquire(c: Context, renewWhile: () -> Boolean) {
+        if (appCtx != null) return
+        val app = c.applicationContext
+        appCtx = app
+        this.renewWhile = renewWhile
         // msg5895 (#85): сторож разблокировки встаёт ровно на время чтения —
         // тот же интервал, что и у блокировки (как тихий поток ниже).
-        ScreenOnPause.start(c)
+        ScreenOnPause.start(app)
         // 23.09.2026: пауза по перевороту экраном вниз — там же, где сторож
         // экрана: сторожу положено жить ровно пока идёт чтение.
-        FaceDownPause.start(c)
+        FaceDownPause.start(app)
         // msg5931: «идёт чтение» — тот же момент, что у блокировки; в этом
         // состоянии прячутся системные кнопки (см. ReaderBars).
         ReaderBars.readingStarted()
-        lock?.let { if (it.isHeld) return }
         // Новое чтение — снова одна строка о тихом потоке (см. noteDirectNeedsSilence).
         notedDirect = false
-        appCtx = c.applicationContext
-        val pm = c.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        val l = lock ?: runCatching {
-            // setReferenceCounted(false): считаем блокировку одной на приложение,
-            // иначе при рассинхроне acquire/release она осталась бы висеть навсегда.
-            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG).apply { setReferenceCounted(false) }
-        }.getOrNull() ?: return
-        lock = l
+        beats = 0
+        setAlive(app, true)
+        renewWakeLock(app)
+        main.postDelayed(beat, BEAT_MS)
+        if (silentPref(app)) SilentKeepAlive.start(app)
+    }
+
+    private fun renewWakeLock(c: Context) {
         runCatching {
-            l.acquire()
-            // Засечка в diag.log: по ней видно, что блокировка взята, — иначе в
-            // следующем логе не отличить «не держали» от «держали, но не помогло».
-            Diag.log(c, "power", "держу процессор (чтение идёт)")
-            // 30.09.2026: отметка «читали» — чтобы после убийства процесса окно
-            // «Не засыпать» могло сказать, что нас оборвали на чтении.
-            setAlive(c, true)
-            // msg4709: с этой минуты — отметки «бьюсь» раз в минуту (см. beat).
-            beats = 0
-            main.removeCallbacks(beat)
-            main.postDelayed(beat, BEAT_MS)
-            // msg4721: тихий поток живёт ровно там же, где блокировка, — пока идёт
-            // чтение. Галочка выключена (по умолчанию) — не включаем ничего.
-            if (silentPref(c)) SilentKeepAlive.start(c)
+            val pm = c.getSystemService(PowerManager::class.java) ?: return
+            val l = lock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG)
+                .apply { setReferenceCounted(false) }
+                .also { lock = it }
+            val alreadyHeld = l.isHeld
+            l.acquire(WAKE_LOCK_TIMEOUT_MS)
+            if (!alreadyHeld) Diag.log(c, "power", "держу процессор (чтение идёт)")
+        }.onFailure {
+            Diag.log(c, "power", "не удалось взять блокировку процессора: ${it.message}")
         }
     }
 
     /** Отпустить — пауза, конец книги, закрытие читалки. */
     fun release() {
+        main.removeCallbacks(beat)
+        renewWhile = null
         // #85: чтение встало — сторож разблокировки тоже (даже если блокировку
         // процессора уже отпустили раньше: чтение и есть его условие).
-        appCtx?.let { ScreenOnPause.stop(it) }
+        ScreenOnPause.stop()
         // 23.09.2026: сторож переворота живёт там же — чтение встало, следить
         // за положением телефона больше не для чего.
-        appCtx?.let { FaceDownPause.stop(it) }
+        FaceDownPause.stop()
         // msg5931: чтение встало — системные кнопки возвращаются (режим
         // «скрывать во время чтения» отпускает их именно здесь).
         ReaderBars.readingStopped()
         // 30.09.2026: чтение встало по-хорошему — след «нас оборвали на чтении»
         // снимаем ЗДЕСЬ, до выхода по отсутствию блокировки: иначе след прошлого
         // запуска остался бы висеть после первой же паузы в новом.
-        appCtx?.let { setAlive(it, false) }
-        val l = lock ?: return
-        val c = appCtx ?: return
+        val c = appCtx
+        appCtx = null
+        val l = lock
+        lock = null
         runCatching {
-            if (l.isHeld) {
+            if (l?.isHeld == true) {
                 l.release()
-                Diag.log(c, "power", "отпустил процессор (чтение встало)")
+                if (c != null) Diag.log(c, "power", "отпустил процессор (чтение встало)")
             }
-            // Отметки — только пока чтение идёт: в паузе журналу молчать.
-            main.removeCallbacks(beat)
         }
         // 26.10.2026: чтение встало — поток больше не держим ради медиа-клавиш.
         SilentKeepAlive.forgetVoiceHold()
-        SilentKeepAlive.stop(c)
+        if (c != null) {
+            SilentKeepAlive.stop(c)
+            setAlive(c, false)
+        }
     }
 
     /** Перечитать галочку тихого потока — зовёт экран «Не засыпать» сразу после
      *  переключения: включили на ходу — поток встаёт, сняли — гаснет. Состояние
-     *  «идёт ли чтение» знает только блокировка: она и есть признак чтения. */
+     *  читаем только при активном сеансе чтения. */
     fun syncSilence() {
         val c = appCtx ?: return
         // 26.10.2026: в голосовом чтении поток держится и без галочки — иначе
         // медиа-клавиша (волшебное касание) уходит движку (см. SilentKeepAlive).
-        if (lock?.isHeld == true && (silentPref(c) || SilentKeepAlive.isVoiceHold())) {
+        if (silentPref(c) || SilentKeepAlive.isVoiceHold()) {
             SilentKeepAlive.start(c)
         } else {
             SilentKeepAlive.stop(c)
@@ -171,8 +181,7 @@ object KeepAwake {
     /** Включён ли тихий поток в настройках. Читаем сами prefs: экран «Не засыпать»
      *  пишет туда же, а движку знать об этой настройке незачем. */
     private fun silentPref(c: Context): Boolean = runCatching {
-        c.getSharedPreferences("reader", Context.MODE_PRIVATE)
-            .getBoolean(MainActivity.KEY_SILENT_KEEPALIVE, false)
+        ReadingPowerPrefs.silentKeepAlive(c)
     }.getOrDefault(false)
 
     // ---------------- «Читали ли, когда нас оборвали» (30.09.2026) ----------------
@@ -187,8 +196,9 @@ object KeepAwake {
 
     private fun setAlive(c: Context, on: Boolean) {
         runCatching {
-            c.getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
-                .putBoolean(KEY_READING_ALIVE, on).apply()
+            c.getSharedPreferences("reader", Context.MODE_PRIVATE).edit {
+                putBoolean(KEY_READING_ALIVE, on)
+            }
         }
     }
 

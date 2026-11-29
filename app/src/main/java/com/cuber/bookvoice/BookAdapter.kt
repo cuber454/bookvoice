@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
+import java.lang.ref.WeakReference
 
 /**
  * Полка книг: каждая книга — один доступный скринридеру элемент; текст строки
@@ -57,7 +58,7 @@ class BookAdapter(
         set(value) {
             if (field == value) return
             field = value
-            notifyDataSetChanged()
+            if (viewMode == VIEW_GRID && covers != null) notifyItemRangeChanged(0, itemCount)
         }
 
     private val items = ArrayList<BookRecord>()
@@ -175,8 +176,9 @@ class BookAdapter(
         // Ставим заглушку ВСЕГДА, даже если нарисовать её не вышло: холдер
         // приходит из переработки, и в нём могла остаться чужая картинка.
         iv.setImageBitmap(source.placeholder(rec))
+        val target = WeakReference(iv)
         source.request(rec) { bmp ->
-            if (iv.tag == rec.uri) iv.setImageBitmap(bmp)
+            target.get()?.takeIf { it.tag == rec.uri }?.setImageBitmap(bmp)
         }
     }
 }
