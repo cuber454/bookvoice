@@ -1583,6 +1583,7 @@ internal object ReaderEngine {
         // начавшейся чужой речи — на слух «фраза обрывается и начинается заново».
         player?.let { p ->
             p.shortBookPhrasePos = shortPhrasePos
+            p.setPhrasePartCount(fragmentPos, frags.size)
             if (resume != null) p.speakFromReplay(resume, pendingFragments)
             else p.speak(frags.first(), fragmentPos, userAsked, pendingFragments)
         }

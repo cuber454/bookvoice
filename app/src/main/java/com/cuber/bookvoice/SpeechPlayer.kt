@@ -5327,21 +5327,29 @@ class SpeechPlayer(context: Context) {
     /** Сколько кусков у фразы с позицией [pos]; 1 — обычная фраза одним файлом. */
     private fun partsOf(pos: Long): Int = if (pos < 0) 1 else (phraseParts[pos] ?: 1)
 
-    /** Запомнить, что у фразы [pos] кусков [n]. Меньшее число не затирает
-     *  большее: куски называют по одному, и последний заказ знает всё.
+    /** Читалка передаёт все куски заново при каждом чтении фразы. Словарь
+     *  может убрать часть текста, поэтому новый счёт заменяет предыдущий.
      *
      *  Карту подчищаем по мере чтения: держим только недавние позиции (иначе за
      *  многочасовое чтение она растёт без предела). Убираем то, что далеко позади
      *  читаемого места, — к нему уже не вернутся иначе как прыжком, а прыжок
      *  заказывает фразу заново и число кусков запишется снова. */
-    private fun registerParts(pos: Long, n: Int) {
-        if (pos < 0 || n <= 1) return
+    internal fun setPhrasePartCount(pos: Long, count: Int) {
+        if (pos < 0) return
+        if (count <= 1) {
+            phraseParts.remove(pos)
+            return
+        }
         if (phraseParts.size > 4000) {
             val from = pos - 2000
             phraseParts.keys.removeAll { it < from }
         }
-        val was = phraseParts[pos] ?: 0
-        if (n > was) phraseParts[pos] = n
+        phraseParts[pos] = count
+    }
+
+    /** Заказ отдельного куска уточняет только нижнюю границу. */
+    private fun registerParts(pos: Long, n: Int) {
+        if (n > partsOf(pos)) setPhrasePartCount(pos, n)
     }
 
     /** Номер куска для очередного «говори»: кусок той же фразы — следующий,
