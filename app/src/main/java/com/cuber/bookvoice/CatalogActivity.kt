@@ -901,9 +901,12 @@ class CatalogActivity(private val act: SectionActivity) {
         actions.add(getString(R.string.catalog_edit) to { showEditDialog(s) })
         actions.add(getString(R.string.catalog_check) to { checkSource(s) })
         if (OpdsAuth.hasFor(act, s.url)) {
-            actions.add(
-                getString(R.string.catalog_logout_menu, OpdsAuth.login(act)) to { logoutSource(s) },
-            )
+            // 29.11.2026 (просьба Сержа): имя входа в меню больше НЕ показываем.
+            // Телефон у него бывает в чужих руках, и «Выйти из библиотеки (имя)»
+            // выдавало его логин постороннему. Сама пара логин-пароль остаётся
+            // сохранённой и работает, наружу она больше не выходит. Пример с
+            // настоящим именем в комментарий не пишем: репозиторий публичный.
+            actions.add(getString(R.string.catalog_logout_menu) to { logoutSource(s) })
         } else if (OpdsAuth.askedBefore(act, s.url)) {
             actions.add(getString(R.string.catalog_login_menu) to { askLogin(s.url) })
         }
@@ -968,7 +971,11 @@ class CatalogActivity(private val act: SectionActivity) {
         val user = EditText(act).apply {
             hint = getString(R.string.catalog_login_user)
             inputType = InputType.TYPE_CLASS_TEXT
-            setText(OpdsAuth.login(act))
+            // 29.11.2026 (просьба Сержа): сохранённый логин в поле БОЛЬШЕ НЕ
+            // подставляем. Телефон бывает в чужих руках, и человеку, который
+            // взял его в руки, логин Сержа показывать нечего. Цена: если вход
+            // пришлось просить заново, имя набирается руками; пароль и раньше
+            // не подставлялся.
         }
         val pass = EditText(act).apply {
             hint = getString(R.string.catalog_login_pass)
