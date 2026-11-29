@@ -351,7 +351,54 @@ object OpdsNet {
         return b.build()
     }
 
-    fun get(c: Context, url: String, accept: String): Fetch {
+    /** ПАРНЫЕ АДРЕСА КАТАЛОГОВ (29.11.2026, взято из pull request #1).
+     *
+     *  Если хост молчит или отвечает ошибкой связи, пробуем соседний адрес той же
+     *  библиотеки ровно один раз. У Coollib их два, .net временами не отвечает,
+     *  а .com отдаёт ту же ленту.
+     *
+     *  ЧЕГО ЗДЕСЬ НЕТ И БЫТЬ НЕ ДОЛЖНО: Флибусты. У неё https не работает с
+     *  домашней сети (см. [OpdsPrefs.DEFAULT_URL], проверено 07.10.2026), и
+     *  попытка https перед http стоила бы 12 секунд ожидания таймаута на КАЖДОЕ
+     *  открытие каталога. Поэтому переход на https, который предлагался в той же
+     *  правке, не взят.
+     *
+     *  Не пробуем запасной адрес, если по основному уже сохранён вход: иначе
+     *  человек введёт пароль на одном хосте, а запрос уйдёт на другой. */
+    private val FAILOVER_HOSTS = mapOf(
+        "coollib.net" to "coollib.com",
+        "coollib.com" to "coollib.net",
+    )
+
+    private fun failoverUrl(c: Context, url: String): String? {
+        val u = runCatching { URL(url) }.getOrNull() ?: return null
+        val other = FAILOVER_HOSTS[u.host.lowercase()] ?: return null
+        if (OpdsAuth.headerFor(c, url) != null) return null
+        return runCatching { URL(u.protocol, other, u.port, u.file).toString() }.getOrNull()
+    }
+
+    /** Прочитать ленту каталога. Если хост не отдал её из-за ошибки связи,
+     *  один раз пробуем парный адрес (см. [FAILOVER_HOSTS]): человеку важнее
+     *  открыть каталог, чем узнать, какой из двух хостов у библиотеки сегодня
+     *  живой. Отказ по входу и ответ «нет каталога» НЕ переспрашиваются: пароль
+     *  чужому хосту не уходит, а пустой ответ на другом адресе не станет
+     *  каталогом. */
+    fun get(c: Context, url: String, accept: String): Fetch = try {
+        getOnce(c, url, accept)
+    } catch (e: OpdsNeedLogin) {
+        throw e
+    } catch (e: OpdsException) {
+        val other = failoverUrl(c, url) ?: throw e
+        try {
+            getOnce(c, other, accept).also {
+                Diag.log(c, "opds", "каталог не ответил по $url — прочитан по $other")
+            }
+        } catch (second: OpdsException) {
+            throw e
+        }
+    }
+
+    private fun getOnce(c: Context, url: String, accept: String): Fetch {
         val req = request(c, url, accept)
         try {
             client.newCall(req).execute().use { resp ->
@@ -580,9 +627,15 @@ object OpdsParser {
         }
 
         var event = p.eventType
+        // Имя корневого элемента: по нему отличаем каталог от чего угодно ещё.
+        // 29.11.2026 (из pull request #1): сервер вместо ленты отдаёт html-страницу
+        // (ошибка, капча, «перейти на новый адрес»), а разбор молча возвращал
+        // пустой каталог, и человек слышал «ничего не найдено» вместо причины.
+        var rootName: String? = null
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> {
+                    if (rootName == null) rootName = p.name
                     when (val name = p.name) {
                         "entry" -> {
                             inEntry = true
@@ -668,6 +721,11 @@ object OpdsParser {
             event = p.next()
         }
 
+        // Не лента — говорим прямо, что сервер прислал не каталог: иначе пустой
+        // список выглядит как «книг нет».
+        if (rootName != null && rootName != "feed" && rootName != "entry") {
+            throw OpdsException("ответ сервера не является каталогом OPDS")
+        }
         val finalItems = items.distinctBy { (it as? OpdsItem.Folder)?.url ?: (it as? OpdsItem.Book)?.url }
         return OpdsFeed(
             title = feedTitle.ifBlank { OpdsPrefs.hostOf(finalUrl) },
