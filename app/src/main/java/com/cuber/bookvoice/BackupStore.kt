@@ -67,12 +67,26 @@ object BackupStore {
     private fun prefs(context: Context) =
         context.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
+    /** Учётные данные, которые файл копии НЕ носит (29.11.2026).
+     *
+     *  Зачем. В настройках лежат пароль библиотеки OPDS (`opds_auth_*`) и токен
+     *  Яндекс.Диска (`yandex_*`). Копию отдают тестерам и держат в облаке, а в
+     *  json они шли открытым текстом — то есть вместе с копией уезжал пароль
+     *  человека от «Моей полки» и доступ к его диску. Стёртый пароль стоит
+     *  человеку одного повторного входа, а утёкший — куда больше.
+     *
+     *  Не путать с настройками вида «как читать»: они в копии остаются. */
+    private fun secretKey(k: String): Boolean =
+        k.startsWith("opds_auth_") || k.startsWith("yandex_token") ||
+            k.startsWith("yandex_verifier") || k.startsWith("yandex_state") ||
+            k.startsWith("yandex_user")
+
     /** Настройки списком записей {k, type, v} — тип сохраняется, чтобы
      *  восстановление вызвало правильный putString/putInt/… */
     private fun settingsEntries(context: Context): JSONArray {
         val arr = JSONArray()
         prefs(context).all.forEach { (k, v) ->
-            if (!k.startsWith("bookmarks_")) {
+            if (!k.startsWith("bookmarks_") && !secretKey(k)) {
                 val e = JSONObject().put("k", k)
                 when (v) {
                     is String -> e.put("type", "string").put("v", v)
@@ -150,7 +164,10 @@ object BackupStore {
             for (i in 0 until arr.length()) {
                 val en = arr.getJSONObject(i)
                 val k = en.getString("k")
-                if (k.startsWith("bookmarks_")) continue
+                // 29.11.2026: чужие учётные данные из копии НЕ берём. Старые
+                // копии (до этой правки) их ещё содержат, и молча вписать их
+                // человеку в настройки — значит подсунуть ему чужой вход.
+                if (k.startsWith("bookmarks_") || secretKey(k)) continue
                 when (en.optString("type")) {
                     "string" -> e.putString(k, en.optString("v"))
                     "int" -> e.putInt(k, en.optInt("v"))
