@@ -156,7 +156,7 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <EditText
+            <AutoCompleteTextView
                 android:id="@+id/etSearch"
                 android:layout_width="0dp"
                 android:layout_height="48dp"

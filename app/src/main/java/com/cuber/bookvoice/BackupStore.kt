@@ -77,7 +77,8 @@ object BackupStore {
      *
      *  Не путать с настройками вида «как читать»: они в копии остаются. */
     private fun secretKey(k: String): Boolean =
-        k.startsWith("opds_auth_") || k.startsWith("yandex_token") ||
+        k.startsWith("opds_auth_") || k.startsWith("search_history_") ||
+            k.startsWith("yandex_token") ||
             k.startsWith("yandex_verifier") || k.startsWith("yandex_state") ||
             k.startsWith("yandex_user")
 
