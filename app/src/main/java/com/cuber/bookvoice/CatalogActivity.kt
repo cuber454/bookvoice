@@ -286,6 +286,12 @@ class CatalogActivity(private val act: SectionActivity) {
             if (s != null) startVoiceSearch(s)
         }
         binding.btnSearchGo.setOnClickListener { searchFromField() }
+        // 06.12.2026 (просьба Сержа): поле поиска подсказывает прежние запросы,
+        // как в Android. Выбор подсказки сразу запускает поиск этим словом.
+        SearchHistory.attach(binding.etSearch, act, SearchHistory.CATALOG, onPick = { q ->
+            binding.etSearch.setText(q)
+            searchFromField()
+        }, onCleared = { toast(getString(R.string.search_history_cleared)) })
         binding.btnMore.setOnClickListener { showCatalogMoreMenu() }
         // msg1712: шапка как в FBReader — «Назад» слева от заголовка. Работает как
         // системный «назад»: внутри каталога — уровень выше (goBack), в корне
@@ -490,6 +496,14 @@ class CatalogActivity(private val act: SectionActivity) {
             })
         }
         actions.add(getString(R.string.catalog_dl_settings_title) to { openDlSettings() })
+        // 06.12.2026 (просьба Сержа): со страницы книги, которая уже скачана, —
+        // сразу удалить её и с полки. Раньше надо было уйти на полку и искать там.
+        // Пункт только на странице книги и только если книга правда скачана.
+        val bookNow = nav.lastOrNull() as? Nv.Book
+        val recNow = bookNow?.let { downloadedRecord(it.item) }
+        if (recNow != null) {
+            actions.add(getString(R.string.library_menu_delete) to { confirmDeleteDownloaded(recNow) })
+        }
         // msg4657: «Настройки программы» — как в «⋮» полки и читалки, чтобы из
         // сетевых библиотек не приходилось идти на полку ради настроек. Окном
         // поверх каталога: закрытие возвращает в каталог. Ярлык отличается от
@@ -1031,10 +1045,12 @@ class CatalogActivity(private val act: SectionActivity) {
         dlg.show()
     }
 
-    /** Выход из библиотеки: забываем логин и пароль. */
+    /** Выход из библиотеки: забываем логин и пароль ТОЛЬКО этой библиотеки
+     *  (06.12.2026): входы других каталогов остаются. */
     private fun logoutSource(s: OpdsPrefs.Source) {
-        OpdsAuth.clear(act)
-        Diag.log(act, "opds", "вход забыт: ${OpdsPrefs.hostOf(s.url)}")
+        val host = OpdsPrefs.hostOf(s.url)
+        OpdsAuth.clear(act, host)
+        Diag.log(act, "opds", "вход забыт: $host")
         toast(getString(R.string.catalog_logout_done))
         renderTop()
     }
@@ -2089,6 +2105,13 @@ class CatalogActivity(private val act: SectionActivity) {
         if (focusField) {
             binding.etSearch.requestFocus()
             showSoftKeyboard()
+            // 06.12.2026: подсказки прежних запросов показываем сразу при открытии
+            // панели — поле могло уже держать фокус, и события «фокус пришёл» нет.
+            SearchHistory.attach(binding.etSearch, act, SearchHistory.CATALOG, onPick = { q ->
+                binding.etSearch.setText(q)
+                searchFromField()
+            }, onCleared = { toast(getString(R.string.search_history_cleared)) })
+            SearchHistory.reveal(binding.etSearch)
         }
     }
 
@@ -2133,6 +2156,9 @@ class CatalogActivity(private val act: SectionActivity) {
      *  панели поиска и голосового ввода. Панель перед переходом прячем. */
     private fun runSearch(s: FeedSession, q: String) {
         val template = s.searchTemplate ?: return
+        // 06.12.2026: удачный запрос (и из поля, и из голосового ввода) попадает
+        // в историю поиска — по ней поле потом подсказывает.
+        SearchHistory.remember(act, SearchHistory.CATALOG, q)
         closeSearchPanel()
         val url = template.replace("{searchTerms}", URLEncoder.encode(q, "UTF-8"))
         stashScroll()
@@ -2481,6 +2507,38 @@ class CatalogActivity(private val act: SectionActivity) {
      *  а повторное скачивание плодило копии «… (1)». Теперь первым делом ищем
      *  по прямой ссылке sourceUrl (её запись не теряет) по всей библиотеке —
      *  кнопка остаётся «Открыть в читалке» после любого открытия книги. */
+    /** Удалить скачанную книгу прямо со страницы книги в каталоге
+     *  (06.12.2026, просьба Сержа: «скачал, открыл, посмотрел, не понравилась —
+     *  надо удалить, и чтобы из библиотеки тоже»). Раньше для этого приходилось
+     *  уходить на полку. Ядро то же, что у полки ([BookDelete.book]): сначала
+     *  файл, и только если он стёрт — запись; файл стереть не вышло — книгу не
+     *  трогаем и говорим об этом словами. */
+    private fun confirmDeleteDownloaded(rec: BookRecord) {
+        MaterialAlertDialogBuilder(act)
+            .setTitle(R.string.book_delete_title)
+            .setMessage(getString(R.string.book_delete_msg, rec.displayTitle))
+            .setPositiveButton(R.string.book_delete_yes) { _, _ ->
+                val o = BookDelete.book(act, rec, withFiles = true)
+                Diag.log(
+                    act, "opds",
+                    "удаление скачанной книги «${rec.displayTitle}»: " +
+                        if (o.removed) "книга и файл удалены" else "не вышло — книга осталась на полке",
+                )
+                if (o.removed) {
+                    Vibra.confirm(act)
+                    toast(getString(R.string.book_deleted))
+                    // Страница перерисуется: книга больше не «скачана», и на её
+                    // месте снова большая кнопка «Скачать».
+                    renderTop()
+                } else {
+                    Vibra.error(act)
+                    toast(getString(R.string.book_delete_file_stays))
+                }
+            }
+            .setNegativeButton(getString(R.string.dialog_cancel), null)
+            .show()
+    }
+
     private fun downloadedRecord(b: OpdsItem.Book): BookRecord? {
         // Все адреса скачивания книги из ленты: запись каталога хранит тот из
         // них, по которому реально качали (sourceUrl, ставится при скачивании
