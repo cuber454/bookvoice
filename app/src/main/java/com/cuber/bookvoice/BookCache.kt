@@ -126,10 +126,16 @@ object BookCache {
             val out = ArrayList<Entry>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                // 06.12.2026 (из правки участника): в записи индекса лежит имя
+                // файла, и по нему мы потом читаем и УДАЛЯЕМ файлы кэша. Имя с
+                // папкой («../../что-то») увело бы работу мимо кэша, поэтому
+                // принимаем только простое имя своего расширения.
+                val fileName = o.getString("f")
+                if (File(fileName).name != fileName || !fileName.endsWith(".bv")) continue
                 out.add(
                     Entry(
                         o.getString("uri"),
-                        o.getString("f"),
+                        fileName,
                         o.optLong("sz"),
                         o.optLong("mt"),
                         o.optLong("used"),
@@ -159,7 +165,12 @@ object BookCache {
                 }
             )
         }
-        runCatching { indexFile(context).writeText(arr.toString()) }
+        runCatching {
+            // 06.12.2026 (из правки участника): индекс пишем через временный файл.
+            // Обрыв посреди записи оставлял половину json — и кэш разбора терялся
+            // целиком, вместе со всеми книгами.
+            indexFile(context).writeAtomically { it.write(arr.toString()) }
+        }
     }
 
     /** Подпись файла-оригинала для инвалидации: (размер, время изменения).
