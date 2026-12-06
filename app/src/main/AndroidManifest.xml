@@ -65,6 +65,16 @@
          когда выбрана такая папка (AllFiles.kt). На Google Play это разрешение
          ограничено, но BookVoice ставится напрямую — ок. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- 06.12.2026: разрешения на хранилище для Android 7–10. Без них прямой
+         доступ к папке книг (запасная запись, скан по папкам, удаление по пути)
+         упирается в отказ доступа, хотя код считал, что доступ есть. С Android 11
+         их место занимает MANAGE_EXTERNAL_STORAGE, поэтому maxSdkVersion. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
 
     <!-- Android 11+ скрывает от приложения чужие TTS-движки, если явно
          не объявить видимость этого сервиса. Без этого списка движков
