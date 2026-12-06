@@ -20,6 +20,31 @@ import java.util.zip.ZipInputStream
 object BookParser {
 
     fun parse(fileName: String, data: ByteArray): BookDocument? {
+        val byExt = parseByExt(fileName, data)
+        if (byExt != null) return byExt
+        // 06.12.2026: расширение может врать — каталог пометил книгу EPUB, а
+        // внутри FB2 (или наоборот). Тогда по расширению разбор не находит своё
+        // и говорит «формат не поддерживается», хотя книга целая. Пробуем ещё
+        // раз по СОДЕРЖИМОМУ: так открываются и книги, которые уже лежат на
+        // полке с неверным именем, без повторного скачивания.
+        return parseByContent(data)
+    }
+
+    /** Разбор по первым байтам, без опоры на имя файла (06.12.2026). */
+    private fun parseByContent(data: ByteArray): BookDocument? {
+        if (data.isEmpty()) return null
+        if (isZip(data)) return tryParse { parseEpub(data) ?: parseZip(data) }
+        val head = String(data, 0, minOf(data.size, 4096), Charsets.UTF_8)
+        return when {
+            head.contains("<FictionBook", ignoreCase = true) -> tryParse { parseFb2(data) }
+            head.trimStart().startsWith("%PDF") -> tryParse { PdfParser.parse(data) }
+            head.contains("<html", ignoreCase = true) ||
+                head.contains("<!doctype html", ignoreCase = true) -> tryParse { HtmlParser.parse(data) }
+            else -> null
+        }
+    }
+
+    private fun parseByExt(fileName: String, data: ByteArray): BookDocument? {
         if (data.isEmpty()) return null
         // Заметки о разборе — про ЭТУ книгу: старые значения сбили бы с толку
         // журнал (см. MainActivity.lastOpenWhy).
@@ -74,6 +99,126 @@ object BookParser {
         var zero = 0
         for (b in data) if (b == 0.toByte()) zero++
         return data.size > 0 && zero * 20 > data.size
+    }
+
+    // ---------------- Чтение архива по центральному каталогу ----------------
+
+    /** Одна запись архива, уже распакованная в память. */
+    private class ZipItem(val name: String, val bytes: ByteArray)
+
+    private fun sig(b: ByteArray, at: Int, a: Int, c: Int, d: Int, e: Int): Boolean =
+        at >= 0 && at + 3 < b.size &&
+            b[at] == a.toByte() && b[at + 1] == c.toByte() &&
+            b[at + 2] == d.toByte() && b[at + 3] == e.toByte()
+
+    private fun le16(b: ByteArray, at: Int): Int =
+        (b[at].toInt() and 0xff) or ((b[at + 1].toInt() and 0xff) shl 8)
+
+    private fun le32(b: ByteArray, at: Int): Long =
+        (b[at].toLong() and 0xff) or
+            ((b[at + 1].toLong() and 0xff) shl 8) or
+            ((b[at + 2].toLong() and 0xff) shl 16) or
+            ((b[at + 3].toLong() and 0xff) shl 24)
+
+    /**
+     * Прочитать нужные записи архива ЧЕРЕЗ ЦЕНТРАЛЬНЫЙ КАТАЛОГ (06.12.2026).
+     *
+     * Зачем не [ZipInputStream]. Книга с домашнего каталога Сержа пришла
+     * правильным EPUB, но с записью `mimetype`, положенной без сжатия и с
+     * признаком «размер в конце» (data descriptor). По спецификации это
+     * допустимо, .NET и Android такой архив открывают, а `java.util.zip.
+     * ZipInputStream` отказывается на первой же записи: «only DEFLATED entries
+     * can have EXT descriptor». Разбор падал, и книга не открывалась с
+     * сообщением «формат не поддерживается или файл повреждён», хотя файл целый.
+     *
+     * Центральный каталог лежит в конце архива и знает размеры и смещения всех
+     * записей заранее, поэтому такие архивы читаются штатно.
+     *
+     * [accept] — какие записи вообще распаковывать (шрифты и картинки EPUB нам
+     * не нужны и в память не попадают). [maxEntry] — потолок на одну запись.
+     * null — центральный каталог не разобрать (тогда вызывающий берёт прежний
+     * путь через ZipInputStream).
+     */
+    private fun zipItems(
+        data: ByteArray,
+        maxEntry: Int,
+        accept: (String) -> Boolean,
+    ): List<ZipItem>? {
+        if (data.size < 22) return null
+        // Подпись конца центрального каталога (PK\x05\x06) ищем в последних
+        // 66 КБ: комментарий архива не длиннее 64 КБ.
+        var eocd = -1
+        val from = maxOf(0, data.size - 66 * 1024)
+        for (i in data.size - 22 downTo from) {
+            if (sig(data, i, 0x50, 0x4B, 0x05, 0x06)) {
+                eocd = i
+                break
+            }
+        }
+        if (eocd < 0) return null
+        val total = le16(data, eocd + 10)
+        val cdSize = le32(data, eocd + 12)
+        val cdOff = le32(data, eocd + 16)
+        // ZIP64 (0xffff/0xffffffff) книжными архивами не бывает; если пришёл —
+        // отдаём прежнему пути.
+        if (total == 0xffff || cdSize > data.size || cdOff > data.size) return null
+        var p = cdOff.toInt()
+        val out = ArrayList<ZipItem>()
+        for (n in 0 until total) {
+            if (p + 46 > data.size || !sig(data, p, 0x50, 0x4B, 0x01, 0x02)) break
+            val method = le16(data, p + 10)
+            val compSize = le32(data, p + 20)
+            val nameLen = le16(data, p + 28)
+            val extraLen = le16(data, p + 30)
+            val commentLen = le16(data, p + 32)
+            val localOff = le32(data, p + 42)
+            if (p + 46 + nameLen > data.size) break
+            val name = runCatching { String(data, p + 46, nameLen, Charsets.UTF_8) }.getOrDefault("")
+            p += 46 + nameLen + extraLen + commentLen
+            if (name.isEmpty() || name.endsWith("/")) continue
+            if (!accept(name.lowercase(Locale.ROOT))) continue
+            val bytes = readZipEntry(data, localOff.toInt(), method, compSize, maxEntry)
+            if (bytes != null) out.add(ZipItem(name, bytes))
+        }
+        return out
+    }
+
+    /** Распаковать одну запись по её смещению в файле. */
+    private fun readZipEntry(
+        data: ByteArray,
+        localOff: Int,
+        method: Int,
+        compSize: Long,
+        maxEntry: Int,
+    ): ByteArray? {
+        if (localOff <= 0 || localOff + 30 > data.size) return null
+        if (!sig(data, localOff, 0x50, 0x4B, 0x03, 0x04)) return null
+        val nameLen = le16(data, localOff + 26)
+        val extraLen = le16(data, localOff + 28)
+        val start = localOff + 30 + nameLen + extraLen
+        if (compSize < 0 || compSize > maxEntry.toLong()) return null
+        val end = start + compSize.toInt()
+        if (end > data.size || start < 0) return null
+        val raw = data.copyOfRange(start, end)
+        if (method == 0) return raw
+        if (method != 8) return null
+        return runCatching {
+            val inf = java.util.zip.Inflater(true)
+            try {
+                inf.setInput(raw)
+                val out = java.io.ByteArrayOutputStream(maxOf(compSize.toInt() * 3, 8192))
+                val buf = ByteArray(64 * 1024)
+                while (!inf.finished()) {
+                    val n = inf.inflate(buf)
+                    if (n == 0) break
+                    if (out.size() + n > maxEntry) return null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            } finally {
+                inf.end()
+            }
+        }.getOrNull()
     }
 
     // ---------------- Быстрые метаданные (название/автор) ----------------
@@ -393,6 +538,21 @@ object BookParser {
      */
     fun unpackBookFile(data: ByteArray): Pair<ByteArray, String>? {
         if (!isZip(data)) return null
+        // 06.12.2026: сначала по центральному каталогу (см. [zipItems]).
+        zipItems(data, UNPACK_MAX) { name -> UNPACK_EXT.any { name.endsWith(it.first) } }?.let { items ->
+            var best: Pair<ByteArray, String>? = null
+            var bestRank = UNPACK_EXT.size
+            for (it in items) {
+                val en = it.name.lowercase(Locale.ROOT)
+                val rank = UNPACK_EXT.indexOfFirst { en.endsWith(it.first) }
+                if (rank in 0 until bestRank) {
+                    best = it.bytes to UNPACK_EXT[rank].second
+                    bestRank = rank
+                    if (rank == 0) break
+                }
+            }
+            return best
+        }
         var best: Pair<ByteArray, String>? = null
         var bestRank = UNPACK_EXT.size
         ZipInputStream(ByteArrayInputStream(data)).use { zis ->
@@ -439,6 +599,31 @@ object BookParser {
      * предпочитает корректный FB2, иначе берёт первый любой удавшийся файл.
      */
     private fun parseZip(data: ByteArray): BookDocument? {
+        // 06.12.2026: сначала по центральному каталогу (см. [zipItems]) — им
+        // читаются архивы, которые ZipInputStream отвергает с «only DEFLATED
+        // entries can have EXT descriptor».
+        zipItems(data, UNPACK_MAX) { name -> !name.endsWith(FBD_EXT) }?.let { items ->
+            var fb2: BookDocument? = null
+            var any: BookDocument? = null
+            for (it in items) {
+                if (fb2 != null) break
+                val en = it.name.lowercase(Locale.ROOT)
+                val bytes = it.bytes
+                if (bytes.isEmpty()) continue
+                when {
+                    en.endsWith(".fb2") || en.endsWith(".xml") -> {
+                        val d = parseFb2(bytes) ?: if (en.endsWith(".xml")) {
+                            parseTxt(decodeText(bytes))
+                        } else {
+                            null
+                        }
+                        if (d != null) fb2 = d
+                    }
+                    any == null -> any = tryParse { parse(it.name, bytes) }
+                }
+            }
+            return fb2 ?: any
+        }
         var fb2: BookDocument? = null
         var any: BookDocument? = null
         ZipInputStream(ByteArrayInputStream(data)).use { zis ->
@@ -608,6 +793,18 @@ object BookParser {
      *  успели прочитать, и следующая запись уже не запрашивается (см. [nextEntry]). */
     private fun epubFiles(data: ByteArray): HashMap<String, ByteArray> {
         val files = HashMap<String, ByteArray>()
+        // 06.12.2026: сначала по центральному каталогу — так читаются архивы, на
+        // которых спотыкается ZipInputStream (см. [zipItems]). Именно из-за него
+        // книга с домашнего каталога Сержа не открывалась.
+        val viaCentral = zipItems(data, UNPACK_MAX) { key ->
+            key == CONTAINER_PATH || EPUB_TEXT_EXT.any { key.endsWith(it) }
+        }
+        if (viaCentral != null) {
+            for (item in viaCentral) {
+                if (item.bytes.isNotEmpty()) files[normName(item.name)] = item.bytes
+            }
+            return files
+        }
         ZipInputStream(ByteArrayInputStream(data)).use { zis ->
             var e = nextEntry(zis)
             while (e != null) {
