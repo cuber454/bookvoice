@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import java.io.File
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -377,6 +378,15 @@ class DownloadService : Service() {
             // Одиночная книга кончилась. Снимать передний план и убивать службу
             // будем только если очередь пачек пуста — иначе следующая возьмёт
             // карточку себе (23.11.2026).
+            //
+            // 06.12.2026 (жалоба Сержа: «скачал, а кнопка „Открыть в читалке“
+            // неактивная»): признак «загрузка идёт» снимаем ДО того, как окно
+            // перерисует страницу. Окно по этому признаку гасит все кнопки
+            // (`CatalogActivity.applyEnabled`), значит кнопка «Открыть» рождалась
+            // уже выключенной и сама не включалась — включать было некому.
+            // Адрес книги и проценты НЕ трогаем: по ним окно понимает, какую
+            // страницу перерисовывать; их чистим ниже, после обработчиков.
+            runningState = false
             when {
                 placed != null -> {
                     // Запись на полке делает runOne (общая дверь для одиночной
@@ -425,15 +435,14 @@ class DownloadService : Service() {
             }
             // 23.11.2026: stopSelf — только когда очередь правда пуста. Пока за
             // спиной ждут пачки, служба нужная: jobEnded уже позвал следующую.
-            // busyState при этом снимает nextBatch(), а вот runningState гасим
-            // здесь — иначе окно навсегда считает, что «загрузка идёт».
+            // busyState при этом снимает nextBatch(). runningState уже погашен
+            // выше, до обработчиков окна (06.12.2026).
             // Состояние НЕ чистим, если следующий уже взят: beginBatch выставил
             // своё, а эти строки стёрли бы его.
             if (!busyState) {
                 progressState = -1
                 bookUrlState = null
                 currentTitle = null
-                runningState = false
                 stopSelf()
             }
         }
@@ -447,31 +456,42 @@ class DownloadService : Service() {
      *  книга объявляет их словами, пачка пишет в журнал и идёт дальше. */
     private fun runOne(spec: Spec): DownloadStore.Placed {
         var lastPct = -2
-        val fetch = OpdsNet.fetchProgress(
-            this, spec.fmt.url, "*/*",
-            onProgress = { read, total ->
-                val pct = if (total > 0) {
-                    (read * 100 / total).toInt().coerceIn(0, 100)
-                } else {
-                    -1
-                }
-                if (pct != lastPct) {
-                    lastPct = pct
-                    publishProgress(pct)
-                }
-            },
-            isCancelled = { cancelled },
-        )
-        val placed = DownloadStore.write(this, spec.title, spec.fmt, fetch.bytes, spec.sub)
-        BookStore.upsert(this, BookRecord(
-            uri = placed.uri,
-            name = placed.name,
-            title = spec.title,
-            author = spec.author,
-            sourceUrl = spec.fmt.url,
-            addedAt = System.currentTimeMillis(),
-        ))
-        return placed
+        // 06.12.2026 (из правки участника): качаем во временный файл и переносим
+        // его на место. Раньше книга целиком поднималась в память, и большой PDF
+        // из каталога валил приложение по нехватке памяти.
+        val temp = File.createTempFile("opds-", ".part", cacheDir)
+        try {
+            OpdsNet.downloadTo(
+                this, spec.fmt.url, "*/*", temp,
+                onProgress = { read, total ->
+                    val pct = if (total > 0) {
+                        (read * 100 / total).toInt().coerceIn(0, 100)
+                    } else {
+                        -1
+                    }
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        publishProgress(pct)
+                    }
+                },
+                isCancelled = { cancelled },
+            )
+            if (cancelled) throw DownloadCancelled()
+            val placed = DownloadStore.write(this, spec.title, spec.fmt, temp, spec.sub)
+            BookStore.upsert(this, BookRecord(
+                uri = placed.uri,
+                name = placed.name,
+                title = spec.title,
+                author = spec.author,
+                sourceUrl = spec.fmt.url,
+                addedAt = System.currentTimeMillis(),
+            ))
+            return placed
+        } finally {
+            // Временный файл не переживает загрузку: на телефоне и без него хватает
+            // места, которое занимают книги.
+            runCatching { temp.delete() }
+        }
     }
 
     /** Пакет, первый шаг — собрать список по всем страницам ленты. Заголовок

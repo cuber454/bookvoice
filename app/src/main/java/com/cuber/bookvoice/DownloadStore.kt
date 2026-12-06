@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import java.io.File
+import java.io.OutputStream
 
 /**
  * Куда положить скачанную книгу (0.4.83, msg7004).
@@ -20,6 +21,11 @@ import java.io.File
  *    пробуем реальным путём по разрешению «Доступ ко всем файлам»;
  * 3) и это не вышло — кладём во внутреннюю память приложения и говорим об этом
  *    владельцу ([Placed.fallback]).
+ *
+ * 06.12.2026 (из правки участника): книга может приходить ФАЙЛОМ на диске, а не
+ * байтами в памяти. Скачивание теперь пишет во временный файл, и в память
+ * поднимаются только небольшие архивы, которые надо развернуть. Книга в сто
+ * мегабайт раньше валила приложение по нехватке памяти ещё до записи.
  */
 object DownloadStore {
 
@@ -31,6 +37,26 @@ object DownloadStore {
      *  никогда. EPUB — контейнер из zip по стандарту, DOCX и ODT тоже архивы
      *  (из чужого каталога они тоже могут прийти). */
     private val zippedFormats = setOf(".epub", ".docx", ".odt")
+
+    /** Что записываем: байты в памяти или уже готовый файл на диске. */
+    private sealed class Payload {
+        abstract val size: Long
+
+        class Bytes(val data: ByteArray) : Payload() {
+            override val size: Long get() = data.size.toLong()
+        }
+
+        class Streamed(val file: File) : Payload() {
+            override val size: Long get() = file.length()
+        }
+
+        fun writeTo(out: OutputStream) {
+            when (this) {
+                is Bytes -> out.write(data)
+                is Streamed -> file.inputStream().use { it.copyTo(out) }
+            }
+        }
+    }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
@@ -50,6 +76,28 @@ object DownloadStore {
         bytes: ByteArray,
         sub: String?,
     ): Placed {
+        val (clean, base) = target(ctx, sub, title)
+        val (data, ext) = honestFile(ctx, fmt, bytes)
+        return place(ctx, clean, base, ext, Payload.Bytes(data))
+    }
+
+    /** То же, но книга уже лежит файлом (06.12.2026). Память при этом не растёт:
+     *  файл переносится потоком, а в байты читается только архив, который надо
+     *  развернуть (внутри одна книга, она небольшая). */
+    fun write(
+        ctx: Context,
+        title: String,
+        fmt: OpdsFormat,
+        source: File,
+        sub: String?,
+    ): Placed {
+        val (clean, base) = target(ctx, sub, title)
+        val (payload, ext) = honestFile(ctx, fmt, source)
+        return place(ctx, clean, base, ext, payload)
+    }
+
+    /** Подготовка папки и имени — общая для обоих входов. */
+    private fun target(ctx: Context, sub: String?, title: String): Pair<String?, String> {
         // 20.11.2026 (Серж: «пускай всё в одну папку качается, в нашу для
         // книг»): отдельная папка скачивания упразднена — цель та же, что у
         // полки, tree-uri папки книг. Старый ключ подметается один раз.
@@ -58,20 +106,26 @@ object DownloadStore {
             Diag.log(ctx, "opds", "старая папка скачивания (${p.getString(OpdsPrefs.KEY_DL_DIR, "")}) убрана: качаем в папку книг")
             p.edit().remove(OpdsPrefs.KEY_DL_DIR).apply()
         }
-        val tree = p.getString(LibraryActivity.KEY_TREE, null)
         val base = safeName(title)
         val clean = sub?.split("/")
             ?.joinToString("/") { safeName(it).takeIf { s -> s != "book" } ?: "book" }
             ?.takeIf { it.isNotBlank() && it != "book" }
-        // 0.4.69: каталог отдаёт часть книг АРХИВОМ под книжным расширением
-        // (flibusta: fb2+zip, txt+zip, html+zip, rtf+zip — проверено на живом
-        // OPDS: тип application/zip, имя у сервера «Название.fb2.zip»). Пишем
-        // то, что внутри: файл должен быть тем, чем называется.
-        val (data, ext) = honestFile(ctx, fmt, bytes)
-        if (tree == null) return writeInternalTo(ctx, clean, base, ext, data)
+        return clean to base
+    }
+
+    /** Разложить готовое содержимое: папка книг (SAF) → реальный путь → внутренняя. */
+    private fun place(
+        ctx: Context,
+        clean: String?,
+        base: String,
+        ext: String,
+        payload: Payload,
+    ): Placed {
+        val tree = prefs(ctx).getString(LibraryActivity.KEY_TREE, null)
+        if (tree == null) return writeInternalTo(ctx, clean, base, ext, payload)
 
         return try {
-            writeToTree(ctx, Uri.parse(tree), clean, base, ext, data)
+            writeToTree(ctx, Uri.parse(tree), clean, base, ext, payload)
         } catch (e: Exception) {
             // 0.3.47 (msg1165/1167): выбранная SAF-папка не умеет createDocument
             // (сторонние проводники вроде MixPlorer). Раньше каждая загрузка сюда
@@ -83,7 +137,14 @@ object DownloadStore {
                 val under = if (clean != null) File(dir, clean) else dir
                 if (!under.isDirectory) under.mkdirs()
                 val f = uniqueFile(under, base, ext)
-                f.writeBytes(data)
+                f.outputStream().use { payload.writeTo(it) }
+                // 06.12.2026: недописанный файл на полке — это «скачано» и
+                // «файл повреждён» в одном флаконе. Проверяем размер.
+                if (f.length() != payload.size) {
+                    Diag.log(ctx, "opds", "запись по пути короче данных: ${f.length()} из ${payload.size} байт")
+                    f.delete()
+                    return@runCatching null
+                }
                 f
             }.getOrNull()
             if (real != null) {
@@ -95,7 +156,7 @@ object DownloadStore {
                 // 20.11.2026 это папка КНИГ, её право живёт своей жизнью
                 // (перевыбор — только через строку «Папка книг»).
                 Diag.log(ctx, "opds", "папка не пишет файлы, книга легла во внутреннюю: ${e.message}")
-                writeInternalTo(ctx, clean, base, ext, data).copy(fallback = true)
+                writeInternalTo(ctx, clean, base, ext, payload).copy(fallback = true)
             }
         }
     }
@@ -106,13 +167,19 @@ object DownloadStore {
         sub: String?,
         base: String,
         ext: String,
-        bytes: ByteArray,
+        payload: Payload,
     ): Placed {
         val root = File(ctx.filesDir, "books")
         val dir = if (sub != null) File(root, sub) else root
         dir.mkdirs()
         val file = uniqueFile(dir, base, ext)
-        file.writeBytes(bytes)
+        file.outputStream().use { payload.writeTo(it) }
+        // 06.12.2026: та же проверка, что и на внешнем пути.
+        if (file.length() != payload.size) {
+            Diag.log(ctx, "opds", "во внутренней папке записалось короче: ${file.length()} из ${payload.size} байт")
+            file.delete()
+            throw OpdsException("файл записался не полностью — попробуй ещё раз")
+        }
         return Placed(Uri.fromFile(file).toString(), file.name, fallback = false)
     }
 
@@ -122,9 +189,20 @@ object DownloadStore {
         sub: String?,
         base: String,
         ext: String,
-        bytes: ByteArray,
+        payload: Payload,
     ): Placed {
-        var parent: Uri = tree
+        // 06.12.2026: createDocument принимает АДРЕС ДОКУМЕНТА, а не адрес
+        // дерева. Раньше сюда уходил сам tree-uri, и провайдер отвечал
+        // «Invalid URI: content://…/tree/primary%3ABooks» — то есть запись в
+        // выбранную папку не работала НИКОГДА, и каждая книга ложилась запасным
+        // путём (по разрешению «Доступ ко всем файлам»). Стоило это разрешение
+        // отобрать — и скачивание в подпапки ломалось целиком.
+        val root = runCatching {
+            DocumentsContract.buildDocumentUriUsingTree(
+                tree, DocumentsContract.getTreeDocumentId(tree),
+            )
+        }.getOrNull() ?: tree
+        var parent: Uri = root
         if (sub != null) {
             for (seg in sub.split("/").filter { it.isNotBlank() }) {
                 // Не вышло создать уровень — пишем в то, что есть выше: книга
@@ -137,7 +215,16 @@ object DownloadStore {
         ) ?: throw OpdsException("не удалось создать файл в выбранной папке")
         val out = ctx.contentResolver.openOutputStream(doc)
             ?: throw OpdsException("не удалось записать файл в выбранную папку")
-        out.use { it.write(bytes) }
+        out.use { payload.writeTo(it) }
+        // 06.12.2026: проверяем, что провайдер записал всё. Недописанный файл на
+        // полке выглядит как «скачано», а открывается сообщением про битый файл.
+        val written = runCatching {
+            ctx.contentResolver.openFileDescriptor(doc, "r")?.use { it.statSize }
+        }.getOrNull()
+        if (written != null && written != payload.size) {
+            runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, doc) }
+            throw OpdsException("файл записался не полностью ($written из ${payload.size} байт)")
+        }
         return Placed(doc.toString(), queryDisplayName(ctx, doc) ?: base + ext, fallback = false)
     }
 
@@ -153,12 +240,17 @@ object DownloadStore {
                 arrayOf(
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                     DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    // 06.12.2026: имя папки обязано быть в ЗАПРОСЕ. Раньше его
+                    // здесь не было, провайдер не отдавал колонку, сравнение с
+                    // именем всегда давало «не нашли» — и каждая загрузка
+                    // создавала папку заново («Халеви Маша (1)», «(2)»…).
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 ),
                 null, null, null,
             )?.use { c ->
                 val iId = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val iMime = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val iName = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                val iName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 while (c.moveToNext()) {
                     if (c.getString(iMime) != DocumentsContract.Document.MIME_TYPE_DIR) continue
                     val got = if (iName >= 0) c.getString(iName) else null
@@ -214,7 +306,31 @@ object DownloadStore {
      *  application/pdf файлом, а fb2 и txt — архивом под тем же «application/
      *  fb2+zip»/«txt+zip»), а содержимое не врёт никогда. */
     fun honestFile(ctx: Context, fmt: OpdsFormat, bytes: ByteArray): Pair<ByteArray, String> {
-        if (fmt.ext in zippedFormats) return bytes to fmt.ext
+        // 06.12.2026: сначала проверяем, что архив ДОШЁЛ ЦЕЛИКОМ. Обрезанный zip
+        // (сервер отдал половину файла) выглядит как скачанная книга, а при
+        // открытии говорит «формат не поддерживается или файл повреждён» —
+        // ровно так Серж и попал: на полке лежали 787 457 байт вместо полной
+        // книги. Центральный каталог zip лежит в конце файла, его подпись
+        // (PK\x05\x06) и ищем.
+        if (BookParser.isZip(bytes) && !zipComplete(bytes)) {
+            Diag.log(ctx, "opds", "книга пришла обрезанной: архив ${bytes.size} байт без конца архива")
+            throw OpdsException("файл пришёл не целиком — сервер оборвал загрузку, попробуй ещё раз")
+        }
+        // 06.12.2026: имя формата врёт и в ОБРАТНУЮ сторону — не архив под
+        // книжным расширением, а голая книга под чужим. Домашний каталог Сержа
+        // отдал FB2, помеченный как EPUB: файл лёг «.epub», а читалка выбирает
+        // разбор ПО РАСШИРЕНИЮ и говорила «формат не поддерживается или файл
+        // повреждён» — книга целая, а открыть нельзя. Смотрим на содержимое и
+        // пишем в имени правду; дальше читалка открывает её своим разбором.
+        if (fmt.ext in zippedFormats) {
+            if (BookParser.isZip(bytes)) return bytes to fmt.ext
+            val real = realExtOf(bytes)
+            if (real != null && real != fmt.ext) {
+                Diag.log(ctx, "opds", "каталог пометил книгу как ${fmt.ext}, внутри $real — сохраняю $real")
+                return bytes to real
+            }
+            return bytes to fmt.ext
+        }
         if (!BookParser.isZip(bytes)) return bytes to fmt.ext
         val inner = BookParser.unpackBookFile(bytes)
         if (inner == null) {
@@ -229,6 +345,99 @@ object DownloadStore {
             "книга пришла архивом ${fmt.ext} — разворачиваю: ${bytes.size} → ${inner.first.size} байт, ${inner.second}"
         )
         return inner
+    }
+
+    /** То же решение, но когда книга уже лежит файлом (06.12.2026). В байты
+     *  читаем только архив под разбор: он содержит одну книгу и большим не
+     *  бывает, а всё остальное переносим потоком. */
+    private fun honestFile(
+        ctx: Context,
+        fmt: OpdsFormat,
+        source: File,
+    ): Pair<Payload, String> {
+        val head = readHead(source, 4096)
+        val zip = BookParser.isZip(head)
+        if (zip && !zipCompleteFile(source)) {
+            Diag.log(ctx, "opds", "книга пришла обрезанной: архив ${source.length()} байт без конца архива")
+            throw OpdsException("файл пришёл не целиком — сервер оборвал загрузку, попробуй ещё раз")
+        }
+        if (fmt.ext in zippedFormats) {
+            if (zip) return Payload.Streamed(source) to fmt.ext
+            val real = realExtOf(head)
+            if (real != null && real != fmt.ext) {
+                Diag.log(ctx, "opds", "каталог пометил книгу как ${fmt.ext}, внутри $real — сохраняю $real")
+                return Payload.Streamed(source) to real
+            }
+            return Payload.Streamed(source) to fmt.ext
+        }
+        if (!zip) return Payload.Streamed(source) to fmt.ext
+        val bytes = source.readBytes()
+        val inner = BookParser.unpackBookFile(bytes)
+        if (inner == null) {
+            Diag.log(ctx, "opds", "книга пришла архивом, а книги внутри нет (${bytes.size} байт) — сохраняю как .zip")
+            return Payload.Streamed(source) to ".zip"
+        }
+        Diag.log(
+            ctx, "opds",
+            "книга пришла архивом ${fmt.ext} — разворачиваю: ${bytes.size} → ${inner.first.size} байт, ${inner.second}"
+        )
+        return Payload.Bytes(inner.first) to inner.second
+    }
+
+    /** Первые [n] байт файла — по ним узнаём формат, не читая книгу целиком. */
+    private fun readHead(f: File, n: Int): ByteArray {
+        val size = minOf(f.length(), n.toLong()).toInt()
+        if (size <= 0) return ByteArray(0)
+        val out = ByteArray(size)
+        f.inputStream().use { it.read(out) }
+        return out
+    }
+
+    /** Дошёл ли zip целиком, когда он лежит файлом: смотрим только конец. */
+    private fun zipCompleteFile(f: File): Boolean {
+        val len = f.length()
+        if (len < 4) return false
+        val tail = minOf(len, 66L * 1024).toInt()
+        val buf = ByteArray(tail)
+        java.io.RandomAccessFile(f, "r").use { raf ->
+            raf.seek(len - tail)
+            raf.readFully(buf)
+        }
+        for (i in buf.size - 4 downTo 0) {
+            if (buf[i] == 0x50.toByte() && buf[i + 1] == 0x4B.toByte() &&
+                buf[i + 2] == 0x05.toByte() && buf[i + 3] == 0x06.toByte()
+            ) return true
+        }
+        return false
+    }
+
+    /** Дошёл ли zip целиком: ищем подпись конца центрального каталога
+     *  (`PK\x05\x06`) в последних 66 КБ — по формату она не может быть дальше
+     *  (комментарий архива не длиннее 64 КБ). 06.12.2026. */
+    private fun zipComplete(bytes: ByteArray): Boolean {
+        val from = maxOf(0, bytes.size - 66 * 1024)
+        for (i in bytes.size - 4 downTo from) {
+            if (bytes[i] == 0x50.toByte() && bytes[i + 1] == 0x4B.toByte() &&
+                bytes[i + 2] == 0x05.toByte() && bytes[i + 3] == 0x06.toByte()
+            ) return true
+        }
+        return false
+    }
+
+    /** Настоящее расширение по первым байтам (06.12.2026). Нужно там, где каталог
+     *  назвал книгу одним форматом, а внутри лежит другой: по имени потом
+     *  выбирается разбор, и врать нельзя. null — не узнали, оставляем как есть. */
+    private fun realExtOf(bytes: ByteArray): String? {
+        if (bytes.isEmpty()) return null
+        if (BookParser.isZip(bytes)) return ".zip"
+        val head = String(bytes, 0, minOf(bytes.size, 4096), Charsets.UTF_8)
+        return when {
+            head.contains("<FictionBook", ignoreCase = true) -> ".fb2"
+            head.trimStart().startsWith("%PDF") -> ".pdf"
+            head.contains("<html", ignoreCase = true) ||
+                head.contains("<!doctype html", ignoreCase = true) -> ".html"
+            else -> null
+        }
     }
 
     private fun mimeForExt(ext: String): String = when (ext.lowercase()) {

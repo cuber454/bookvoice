@@ -459,6 +459,60 @@ object OpdsNet {
         }
     }
 
+    /** Скачать файл СРАЗУ В ФАЙЛ, не поднимая его в память (06.12.2026, из
+     *  правки участника).
+     *
+     *  Зачем. Раньше каждая книга целиком ложилась в байтовый массив и только
+     *  потом писалась на диск. Книга в два мегабайта — пустяк, а PDF из каталога
+     *  на сто мегабайт поднимал сто мегабайт в куче и валил приложение по
+     *  нехватке памяти; человек видел «вылетело при скачивании».
+     *
+     *  Здесь поток идёт с сети сразу в файл кусками по 64 КБ. Если сервер
+     *  обещал длину и недодал — это ошибка, а не «скачано»: обрезанная книга
+     *  потом открывается сообщением про битый файл. */
+    fun downloadTo(
+        c: Context,
+        url: String,
+        accept: String,
+        target: java.io.File,
+        onProgress: (read: Long, total: Long) -> Unit,
+        isCancelled: () -> Boolean = { false },
+    ) {
+        val req = request(c, url, accept)
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 401) throw OpdsNeedLogin(url)
+                if (!resp.isSuccessful) throw OpdsException(httpFailText(resp.code), httpFail(resp.code))
+                val body = resp.body ?: throw OpdsException("сервер не прислал тело")
+                val total = body.contentLength()
+                target.parentFile?.mkdirs()
+                var read = 0L
+                java.io.FileOutputStream(target).use { out ->
+                    body.byteStream().use { input ->
+                        val chunk = ByteArray(64 * 1024)
+                        while (true) {
+                            if (isCancelled()) throw DownloadCancelled()
+                            val n = input.read(chunk)
+                            if (n < 0) break
+                            out.write(chunk, 0, n)
+                            read += n
+                            onProgress(read, total)
+                        }
+                    }
+                }
+                if (total > 0 && read != total) {
+                    throw OpdsException("файл пришёл не целиком ($read из $total байт) — попробуй ещё раз")
+                }
+            }
+        } catch (e: DownloadCancelled) {
+            throw e
+        } catch (e: OpdsException) {
+            throw e
+        } catch (e: Exception) {
+            throw OpdsException(e.message ?: "нет связи с сервером", netFailOf(e))
+        }
+    }
+
     /** Проверка доступности адреса (меню долгого нажатия): null — отвечает,
      *  иначе — текст ошибки. Тело не сохраняем, таймауты короткие. */
     fun check(c: Context, url: String): String? {
