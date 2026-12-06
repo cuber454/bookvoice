@@ -3642,14 +3642,29 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         openSearchSheet()
     }
 
-    /** Окно ввода слова для поиска по книге. */
+    /** Окно ввода слова для поиска по книге.
+     *
+     *  07.12.2026, решение Сержа: «во время поиска чтения на паузу». Пока окно
+     *  открыто, движок молчит — иначе он читает книгу поверх окна и диктора не
+     *  слышно. Если человек окно закрыл, ничего не найдя, чтение возвращается
+     *  само; если поиск запущен — остаётся на паузе: сначала надо услышать
+     *  результат. */
     private fun openSearchSheet() {
+        val wasPlaying = playing
+        if (wasPlaying) pausePlayback(keepFocus = true)
+        var searched = false
         SearchSheet(
             this,
             SearchHistory.BOOK,
             hint = getString(R.string.search_field_hint),
-            onSearch = { q -> searchWith(q) },
+            onSearch = { q ->
+                searched = true
+                searchWith(q)
+            },
             onVoice = { startVoiceSearch() },
+            onDismiss = {
+                if (!searched && wasPlaying && book != null) startSpeakingCurrent()
+            },
         ).show()
     }
 

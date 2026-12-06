@@ -45,6 +45,9 @@ class SearchSheet(
     private val onSearch: (String) -> Unit,
     /** Голосовой ввод: если null — кнопки микрофона в окне нет. */
     private val onVoice: (() -> Unit)? = null,
+    /** Окно закрылось любым путём (поиск, отмена, «назад»). Нужен читалке,
+     *  чтобы решить, возвращать ли чтение после отмены (07.12.2026). */
+    private val onDismiss: (() -> Unit)? = null,
 ) {
 
     private var dialog: androidx.appcompat.app.AlertDialog? = null
@@ -144,6 +147,7 @@ class SearchSheet(
             dialog = null
             field = null
             list = null
+            onDismiss?.invoke()
         }
         dialog = d
         d.show()
