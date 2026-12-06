@@ -286,12 +286,7 @@ class CatalogActivity(private val act: SectionActivity) {
             if (s != null) startVoiceSearch(s)
         }
         binding.btnSearchGo.setOnClickListener { searchFromField() }
-        // 06.12.2026 (просьба Сержа): поле поиска подсказывает прежние запросы,
-        // как в Android. Выбор подсказки сразу запускает поиск этим словом.
-        SearchHistory.attach(binding.etSearch, act, SearchHistory.CATALOG, onPick = { q ->
-            binding.etSearch.setText(q)
-            searchFromField()
-        }, onCleared = { toast(getString(R.string.search_history_cleared)) })
+
         binding.btnMore.setOnClickListener { showCatalogMoreMenu() }
         // msg1712: шапка как в FBReader — «Назад» слева от заголовка. Работает как
         // системный «назад»: внутри каталога — уровень выше (goBack), в корне
@@ -2105,13 +2100,7 @@ class CatalogActivity(private val act: SectionActivity) {
         if (focusField) {
             binding.etSearch.requestFocus()
             showSoftKeyboard()
-            // 06.12.2026: подсказки прежних запросов показываем сразу при открытии
-            // панели — поле могло уже держать фокус, и события «фокус пришёл» нет.
-            SearchHistory.attach(binding.etSearch, act, SearchHistory.CATALOG, onPick = { q ->
-                binding.etSearch.setText(q)
-                searchFromField()
-            }, onCleared = { toast(getString(R.string.search_history_cleared)) })
-            SearchHistory.reveal(binding.etSearch)
+
         }
     }
 
@@ -2120,14 +2109,30 @@ class CatalogActivity(private val act: SectionActivity) {
         hideKeyboard()
     }
 
-    /** 🔍 в шапке: открыть панель (с полем в фокусе) или закрыть открытую. */
+    /** 🔍 в шапке: открыть ОКНО поиска (06.12.2026, просьба Сержа — «как в
+     *  Google, поле поверх окошка»). Панель с полем больше не открывается: она
+     *  существовала ради набора слова, а теперь слово вводят в окне. */
     private fun toggleSearchPanel() {
         val s = currentFeedSession()?.takeIf { it.searchTemplate != null } ?: return
-        if (searchPanelOpen()) closeSearchPanel()
-        else {
-            binding.etSearch.setText("")
-            openSearchPanel(focusField = true)
-        }
+        binding.etSearch.setText("")
+        openSearchSheet(s)
+    }
+
+    /** Окно ввода слова для поиска по каталогу. */
+    private fun openSearchSheet(s: FeedSession) {
+        SearchSheet(
+            act,
+            SearchHistory.CATALOG,
+            hint = getString(R.string.catalog_search_hint),
+            onSearch = { q -> searchWith(s, q) },
+            onVoice = { startVoiceSearch(s) },
+        ).show()
+    }
+
+    /** Поиск словом из окна: обычный проход по шаблону ленты. */
+    private fun searchWith(s: FeedSession, q: String) {
+        binding.etSearch.setText(q)
+        runSearch(s, q)
     }
 
     private fun showSoftKeyboard() {

@@ -594,14 +594,6 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             searchFromField()
             true
         }
-        // 06.12.2026 (просьба Сержа): подсказки прежних запросов по книге, как в
-        // Android. Выбор подсказки сразу ищет этим словом.
-        SearchHistory.attach(binding.etSearch, this, SearchHistory.BOOK, onPick = { q ->
-            binding.etSearch.setText(q)
-            searchFromField()
-        }, onCleared = {
-            binding.sentenceList.announceForAccessibility(getString(R.string.search_history_cleared))
-        })
         // Закладка: короткое нажатие — список закладок книги (переход к месту,
         // удаление — там же, справа у каждой строки); долгое — сразу создать
         // закладку на текущем месте без диалога (если уже есть — подсказка).
@@ -3643,8 +3635,32 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (book == null) return
         // Поиск и шторка голоса одновременно не нужны.
         if (voicePanelOpen()) hideVoicePanel()
-        if (searchPanelOpen()) closeSearchPanel()
-        else openSearchPanel(focusField = true)
+        // 06.12.2026 (просьба Сержа): поиск открывается ОКНОМ поверх книги, как в
+        // Google: поле ввода, история списком, строка «Искать: слово». Всплывающий
+        // список подсказок у поля ложился на клавиатуру, и набрать слово было
+        // нельзя. Полоска с «Назад/Далее/Закрыть» появляется уже после поиска.
+        openSearchSheet()
+    }
+
+    /** Окно ввода слова для поиска по книге. */
+    private fun openSearchSheet() {
+        SearchSheet(
+            this,
+            SearchHistory.BOOK,
+            hint = getString(R.string.search_field_hint),
+            onSearch = { q -> searchWith(q) },
+            onVoice = { startVoiceSearch() },
+        ).show()
+    }
+
+    /** Поиск словом из окна: слово встаёт в поле панели, панель показывается
+     *  (по ней ходят «Назад/Далее»), дальше обычный проход по книге. */
+    private fun searchWith(q: String) {
+        if (book == null) return
+        hideKeyboard()
+        binding.etSearch.setText(q)
+        binding.etSearch.setSelection(q.length)
+        runSearch(q)
     }
 
     private fun onSearchLongPress() {
@@ -3673,15 +3689,6 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             binding.etSearch.requestFocus()
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
                 .showSoftInput(binding.etSearch, 0)
-            // 06.12.2026: подсказки прежних запросов показываем сразу, как только
-            // открылась панель (поле могло уже держать фокус — события не будет).
-            SearchHistory.attach(binding.etSearch, this, SearchHistory.BOOK, onPick = { q ->
-                binding.etSearch.setText(q)
-                searchFromField()
-            }, onCleared = {
-                binding.sentenceList.announceForAccessibility(getString(R.string.search_history_cleared))
-            })
-            SearchHistory.reveal(binding.etSearch)
         }
     }
 
@@ -3753,6 +3760,9 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         }
         val gen = ++searchGen
         searchQuery = needle
+        // 06.12.2026: полоска «Назад/Далее/Закрыть» нужна уже после поиска — слово
+        // пришло из окна поиска, поле панели его показывает.
+        openSearchPanel(focusField = false)
         // 06.12.2026: запрос запоминаем для подсказок поля поиска (и из поля, и
         // из голосового ввода).
         SearchHistory.remember(this, SearchHistory.BOOK, query.trim())

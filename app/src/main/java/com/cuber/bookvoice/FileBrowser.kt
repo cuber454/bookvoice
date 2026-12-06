@@ -699,37 +699,28 @@ class FileBrowser(
     // ——— поиск по началу слова ———
 
     fun showSearch() {
-        // 06.12.2026 (просьба Сержа): поле поиска подсказывает прежние запросы.
-        // Оно же помнит прошлое слово — диктованное сверху приклеивалось к нему
-        // («afb2Проверка»), поэтому начинаем с пустого поля (22.11.2026).
-        val field = AutoCompleteTextView(act).apply {
-            hint = act.getString(R.string.files_search_hint)
-            setText("")
+        // 06.12.2026 (просьба Сержа): поиск открывается ОКНОМ поверх списка, как в
+        // Google: поле ввода, история списком, строка «Искать: слово». Всплывающий
+        // список подсказок ложился на клавиатуру, и набрать слово было нельзя.
+        SearchSheet(
+            act,
+            SearchHistory.FILES,
+            hint = act.getString(R.string.files_search_hint),
+            onSearch = { q -> performSearch(q) },
+        ).show()
+    }
+
+    /** Найти слово в текущей папке: тем же словом — следующий круг, новым — с начала. */
+    private fun performSearch(raw: String) {
+        val needle = SearchMatch.normalizeNeedle(raw)
+        if (needle.isEmpty()) {
+            toast(act.getString(R.string.files_search_empty))
+            return
         }
-        var dlg: androidx.appcompat.app.AlertDialog? = null
-        fun perform(raw: String) {
-            val needle = SearchMatch.normalizeNeedle(raw)
-            if (needle.isEmpty()) {
-                toast(act.getString(R.string.files_search_empty))
-                return
-            }
-            SearchHistory.remember(act, SearchHistory.FILES, raw.trim())
-            // Тем же словом, что искали, — следующий круг; новое слово — с начала.
-            val fromStart = raw != searchNeedle || searchFrom < 0
-            searchNeedle = raw
-            jumpMatch(needle, fromStart)
-            dlg?.dismiss()
-        }
-        SearchHistory.attach(field, act, SearchHistory.FILES, onPick = { q ->
-            field.setText(q)
-            perform(q)
-        }, onCleared = { toast(act.getString(R.string.search_history_cleared)) })
-        dlg = MaterialAlertDialogBuilder(act)
-            .setTitle(R.string.files_search_title)
-            .setView(field)
-            .setPositiveButton(R.string.files_search_go) { _, _ -> perform(field.text.toString()) }
-            .setNegativeButton(act.getString(R.string.dialog_close), null)
-            .show()
+        SearchHistory.remember(act, SearchHistory.FILES, raw.trim())
+        val fromStart = raw != searchNeedle || searchFrom < 0
+        searchNeedle = raw
+        jumpMatch(needle, fromStart)
     }
 
     private fun jumpMatch(needle: String, fromStart: Boolean) {

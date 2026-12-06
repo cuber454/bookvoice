@@ -1042,6 +1042,14 @@
     <string name="voice_preview">Прослушать</string>
     <string name="search_history_clear">Очистить историю поиска</string>
     <string name="search_history_cleared">История поиска очищена</string>
+    <string name="search_history_clear_ask_title">Очистить историю поиска?</string>
+    <string name="search_history_clear_ask_msg">Все запросы из истории будут удалены. Сами книги это не затрагивает.</string>
+    <string name="search_history_clear_yes">Очистить</string>
+    <string name="search_sheet_go">Искать: %1$s</string>
+    <string name="search_sheet_empty">Введи слово и нажми «Искать»</string>
+    <string name="search_sheet_voice_short">Микрофон</string>
+    <string name="search_sheet_voice">Продиктовать слово для поиска</string>
+    <string name="search_sheet_history_count">История поиска: %1$d</string>
     <string name="voice_preview_row">Прочитать образец голоса</string>
     <string name="voice_preview_sample">Так звучит выбранный голос, скорость и тон чтения</string>
     <string name="voice_preview_failed">Голосовой движок не запустился — выбери его в «Голос и движок»</string>
