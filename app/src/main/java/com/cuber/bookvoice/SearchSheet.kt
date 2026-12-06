@@ -179,7 +179,7 @@ class SearchSheet(
             hist.forEach { h -> out.add(h to { run(h) }) }
         }
         if (hist.isNotEmpty()) {
-            out.add(c.getString(R.string.search_history_clear) to { askClear() })
+            out.add(c.getString(R.string.search_history_clear) to { clearHistory() })
         }
         rows = out
         lv.adapter = RowAdapter(c, out.map { it.first })
@@ -216,17 +216,14 @@ class SearchSheet(
         onSearch(text)
     }
 
-    private fun askClear() {
-        androidx.appcompat.app.AlertDialog.Builder(act)
-            .setTitle(R.string.search_history_clear_ask_title)
-            .setMessage(R.string.search_history_clear_ask_msg)
-            .setPositiveButton(R.string.search_history_clear_yes) { _, _ ->
-                SearchHistory.clear(act, scope)
-                rebuild()
-                field?.announceForAccessibility(act.getString(R.string.search_history_cleared))
-            }
-            .setNegativeButton(R.string.dialog_cancel, null)
-            .show()
+    /** Стереть историю (07.12.2026, решение Сержа: «пускай удаляется без
+     *  переспроса»). Спрашивать перестали: строку истории легко задеть, но и
+     *  лишний вопрос Сержу мешал — историю он чистит нарочно. О стирании
+     *  говорим вслух, чтобы человек услышал, что произошло. */
+    private fun clearHistory() {
+        SearchHistory.clear(act, scope)
+        rebuild()
+        field?.announceForAccessibility(act.getString(R.string.search_history_cleared))
     }
 
     private fun hideKeyboard() {
