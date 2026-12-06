@@ -8,6 +8,7 @@ import android.provider.DocumentsContract
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AutoCompleteTextView
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
@@ -698,29 +699,35 @@ class FileBrowser(
     // ——— поиск по началу слова ———
 
     fun showSearch() {
-        val field = EditText(act).apply {
+        // 06.12.2026 (просьба Сержа): поле поиска подсказывает прежние запросы.
+        // Оно же помнит прошлое слово — диктованное сверху приклеивалось к нему
+        // («afb2Проверка»), поэтому начинаем с пустого поля (22.11.2026).
+        val field = AutoCompleteTextView(act).apply {
             hint = act.getString(R.string.files_search_hint)
-            // 22.11.2026 (найдено на эмуляторе): поле помнило прошлое слово, и
-            // диктованное сверху приклеивалось к нему («Проверка»+прежнее
-            // «afb2» = «afb2Проверка», поиск по такому никогда не находит).
-            // Прежний поиск помнит searchNeedle — показывать его нечем.
             setText("")
         }
-        MaterialAlertDialogBuilder(act)
+        var dlg: androidx.appcompat.app.AlertDialog? = null
+        fun perform(raw: String) {
+            val needle = SearchMatch.normalizeNeedle(raw)
+            if (needle.isEmpty()) {
+                toast(act.getString(R.string.files_search_empty))
+                return
+            }
+            SearchHistory.remember(act, SearchHistory.FILES, raw.trim())
+            // Тем же словом, что искали, — следующий круг; новое слово — с начала.
+            val fromStart = raw != searchNeedle || searchFrom < 0
+            searchNeedle = raw
+            jumpMatch(needle, fromStart)
+            dlg?.dismiss()
+        }
+        SearchHistory.attach(field, act, SearchHistory.FILES, onPick = { q ->
+            field.setText(q)
+            perform(q)
+        }, onCleared = { toast(act.getString(R.string.search_history_cleared)) })
+        dlg = MaterialAlertDialogBuilder(act)
             .setTitle(R.string.files_search_title)
             .setView(field)
-            .setPositiveButton(R.string.files_search_go) { _, _ ->
-                val raw = field.text.toString()
-                val needle = SearchMatch.normalizeNeedle(raw)
-                if (needle.isEmpty()) {
-                    toast(act.getString(R.string.files_search_empty))
-                } else {
-                    // Тем же словом, что искали, — следующий круг; новое слово — с начала.
-                    val fromStart = raw != searchNeedle || searchFrom < 0
-                    searchNeedle = raw
-                    jumpMatch(needle, fromStart)
-                }
-            }
+            .setPositiveButton(R.string.files_search_go) { _, _ -> perform(field.text.toString()) }
             .setNegativeButton(act.getString(R.string.dialog_close), null)
             .show()
     }
@@ -871,7 +878,10 @@ class FileBrowser(
                         err = "папка не найдена: $key"
                     } else {
                         booksN = countDisk(d, COUNT_BUDGET).count
-                        ok = runCatching { d.deleteRecursively() }.getOrDefault(false)
+                        // 06.12.2026 (из правки участника): не идём по
+                        // символическим ссылкам — deleteRecursively снёс бы
+                        // файлы за пределами папки, если внутри окажется ссылка.
+                        ok = runCatching { BookDelete.deleteLocalTree(d) }.getOrDefault(false)
                         if (!ok && err == null) err = "диск ответил «не удалось»"
                     }
                 } else {
@@ -1238,6 +1248,7 @@ class FileBrowser(
         if (mode == MODE_DISK && homeKey != null) item(act.getString(R.string.files_go_home)) {
             enter(homeKey, F_BOOK_OR_FIRST, announce = true)
         }
+
         // msg4693: «Настройки» — прямо перед «Выходом», в конце списка её и ищут.
         item(act.getString(R.string.settings_title)) {
             act.startActivity(Intent(act, SettingsWindowActivity::class.java))
@@ -1247,6 +1258,7 @@ class FileBrowser(
             .setItems(labels.toTypedArray()) { _, which -> actions[which]() }
             .show()
     }
+
 
     fun showSortDialog() {
         val opts = arrayOf(

@@ -122,22 +122,34 @@ internal object BookDelete {
         }
         // Убираем саму запись и её близнеца-дубль (другой адрес того же файла),
         // чтобы после удаления файла не осталось записи-сироты.
-        BookStore.remove(context, rec.uri)
+        // 06.12.2026 (из правки участника): записи снимаем ОДНИМ проходом и одним
+        // сохранением полки. Раньше близнецы снимались по одному, и каждое
+        // снимание переписывало весь файл: при обрыве между ними полка оставалась
+        // в промежуточном состоянии.
+        val twins = ArrayList<String>()
+        if (path != null) {
+            BookStore.all(context).forEach { r ->
+                if (r.uri != rec.uri && diskPathOf(r.uri, tp) == path) twins.add(r.uri)
+            }
+        }
+        val removed = BookStore.removeAll(context, twins + rec.uri)
+        if (removed.none { it.uri == rec.uri }) {
+            // Записи уже не было — значит и «удалил» сказать нельзя.
+            Diag.log(context, "lib", "удаление ${rec.name}: записи на полке уже не было")
+            return Outcome(removed = false, fileGone = deleted || fileWasMissing, fileWasMissing = fileWasMissing)
+        }
         // Синхронизация (msg6142): «здесь книги нет» само по себе между
         // устройствами не едет — оставляем метку удаления, по ней книга уйдёт с
         // полки второго устройства. Синхронизация выключена — метка не ставится.
         SyncStore.recordDelete(context, rec.name)
         // msg3081+: разобранный кэш книги больше не нужен — книги на полке нет
         // (при withFiles = false файл остаётся, но запись тоже уходит).
-        BookCache.remove(context, Uri.parse(rec.uri))
-        val twins = ArrayList<String>()
-        if (path != null) {
-            BookStore.all(context).forEach { r ->
-                if (r.uri != rec.uri && diskPathOf(r.uri, tp) == path) {
-                    BookStore.remove(context, r.uri)
-                    twins.add(r.uri)
-                }
-            }
+        removed.forEach { runCatching { BookCache.remove(context, Uri.parse(it.uri)) } }
+        // 06.12.2026: опустевшие папки (автор, серия) убираем сразу — иначе после
+        // каждой удалённой книги в папке книг копятся пустые папки.
+        val dirsGone = deleteEmptyParents(context, tp, path)
+        if (dirsGone > 0) {
+            Diag.log(context, "lib", "удаление ${rec.name}: заодно убрал пустых папок — $dirsGone")
         }
         // Прятать от скана можно только то, что осталось НАМЕРЕННО: скан нашёл бы
         // файл заново — и по своему адресу, и по адресу убранного близнеца.
@@ -227,6 +239,7 @@ internal object BookDelete {
 
     /** Спрятать uri от авто-скана папки: запись удалена или склеена, но сам
      *  файл остаётся в папке — без скрытия скан вернул бы его строкой. */
+    @Synchronized
     fun hideFromScan(context: Context, uriStr: String) {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN, null) ?: emptySet()).toMutableSet()
@@ -238,6 +251,7 @@ internal object BookDelete {
     /** СНЯТЬ uri с метки «не возвращать при скане» (вкладка «Файлы»,
      *  19.11.2026): человек дошёл до файла руками — значит, он ему нужен, и
      *  прежняя отметка не должна больше прятать книгу с полки. */
+    @Synchronized
     fun unhideFromScan(context: Context, uriStr: String) {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN, null) ?: emptySet()).toMutableSet()
@@ -248,6 +262,7 @@ internal object BookDelete {
 
     /** То же для пути файла: запись могла быть под одним адресом, а менеджер
      *  показывает файл по реальному пути. */
+    @Synchronized
     fun unhidePathFromScan(context: Context, path: String) {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN_PATHS, null) ?: emptySet()).toMutableSet()
@@ -259,6 +274,7 @@ internal object BookDelete {
     /** Спрятать от авто-скана сам файл (по реальному пути на диске): пригодится,
      *  когда запись могла быть под одним адресом, а скан встречает файл под
      *  другим (content://-документ вместо удалённой file://-записи). */
+    @Synchronized
     private fun hidePathFromScan(context: Context, path: String) {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN_PATHS, null) ?: emptySet()).toMutableSet()
@@ -267,6 +283,172 @@ internal object BookDelete {
         }
     }
 
+    /**
+     * Удалить папку со всем содержимым, не заходя по символическим ссылкам
+     * (06.12.2026, из правки участника).
+     *
+     * `File.deleteRecursively()` идёт по ссылке как по обычной папке: если в
+     * папке книг окажется ссылка, ведущая наружу (так делают некоторые
+     * проводники и распаковщики), удаление снесло бы файлы ЗА её пределами.
+     * Здесь у каждой записи спрашиваем тип через `Os.lstat`: ссылка — удаляем
+     * саму ссылку, а не то, на что она указывает.
+     */
+    fun deleteLocalTree(file: File): Boolean {
+        val isDir = try {
+            android.system.OsConstants.S_ISDIR(android.system.Os.lstat(file.path).st_mode)
+        } catch (_: Exception) {
+            false
+        }
+        if (!isDir) return file.delete()
+        val children = file.listFiles() ?: return false
+        var deleted = true
+        for (child in children) {
+            // Не `&&`: удаляем всё, что можем, и честно возвращаем «что-то не
+            // вышло», если хоть один файл не поддался.
+            deleted = deleteLocalTree(child) && deleted
+        }
+        return deleted && file.delete()
+    }
+
+    /**
+     * Убрать опустевшие папки после удаления книги (06.12.2026, просьба Сержа:
+     * «чтобы папки, из которых файлы удалили, сами чистились»).
+     *
+     * Идём от папки удалённого файла вверх: пустая — удаляем и поднимаемся на
+     * уровень выше (папка автора опустела — уходит и папка серии). Останавливаемся
+     * на папке книг: её саму не трогаем НИКОГДА, иначе человек потеряет выбор
+     * папки и всю полку.
+     *
+     * Чего не делаем: не выходим за пределы папки книг (сверяем канонические
+     * пути), не трогаем папку со скрытыми файлами (по `.nomedia` система
+     * понимает, что папка не для медиа), не ходим по символическим ссылкам
+     * (см. [deleteLocalTree]) и не судим по «не знаю»: если список детей не
+     * получен, папку оставляем.
+     *
+     * Возвращает, сколько папок убрано — для журнала и для разовой уборки.
+     */
+    fun deleteEmptyParents(context: Context, tp: TreePaths?, fromPath: String?): Int {
+        if (fromPath == null || tp == null) return 0
+        val root = runCatching { tp.dir.canonicalFile }.getOrNull() ?: return 0
+        var removed = 0
+        var dir = File(fromPath).absoluteFile.parentFile
+        while (dir != null) {
+            val canon = runCatching { dir.canonicalFile }.getOrNull() ?: break
+            if (canon.path == root.path) break
+            if (!canon.path.startsWith(root.path + File.separator)) break
+            if (!canon.isDirectory) {
+                dir = canon.parentFile
+                continue
+            }
+            if (!isEmptyDir(canon)) break
+            if (!deleteLocalTree(canon)) break
+            Diag.log(context, "lib", "убрал опустевшую папку: ${canon.path}")
+            removed++
+            dir = canon.parentFile
+        }
+        return removed
+    }
+
+    /** Папка пуста: нет ни файлов, ни подпапок, ни скрытых записей. */
+    private fun isEmptyDir(d: File): Boolean {
+        val kids = try {
+            d.listFiles()
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        return kids.isEmpty()
+    }
+
+    /**
+     * Разовая уборка пустых папок (пункт меню «Убрать пустые папки»): обойти
+     * дерево [root] снизу вверх и убрать всё пустое. Возвращает число убранных.
+     *
+     * Идём рекурсией от детей к родителю — так папка, опустевшая после чистки
+     * детей, тоже уходит, и одного прохода хватает.
+     */
+    fun sweepEmptyDirs(context: Context, root: File): Int {
+        val rootCanon = runCatching { root.canonicalFile }.getOrNull() ?: return 0
+        var removed = 0
+        fun walk(dir: File) {
+            val kids = try {
+                dir.listFiles()
+            } catch (_: Exception) {
+                null
+            } ?: return
+            for (k in kids) {
+                if (k.isDirectory && !java.nio.file.Files.isSymbolicLink(k.toPath())) walk(k)
+            }
+            val canon = runCatching { dir.canonicalFile }.getOrNull() ?: return
+            if (canon.path == rootCanon.path) return   // корень не трогаем
+            if (!isEmptyDir(canon)) return
+            if (deleteLocalTree(canon)) {
+                Diag.log(context, "files", "разовая уборка: убрал пустую папку ${canon.path}")
+                removed++
+            }
+        }
+        walk(rootCanon)
+        return removed
+    }
+
+    /**
+     * То же самое, но через СИСТЕМНУЮ папку (SAF), без «Доступа ко всем файлам»
+     * (06.12.2026, просьба Сержа: «а если разрешение не дано — почему не
+     * спросить и не сделать?»).
+     *
+     * Обходим дерево тем же детским запросом, что и скан полки: папка пуста —
+     * удаляем её документ, потом говорим родителю, что он тоже опустел. Корень
+     * ([treeDocId]) не трогаем никогда. Глубина ограничена: у дерева книг она
+     * маленькая, а защита от петли пусть будет.
+     *
+     * Возвращает число убранных папок. Исключения наружу не отдаём — вызывающий
+     * пишет причину в журнал: «не смогли» здесь не ошибка, а «нечего убирать»
+     * или «проводник не даёт».
+     */
+    fun sweepEmptyDirsSaf(context: Context, tree: Uri, rootDocId: String): Int {
+        var removed = 0
+        fun walk(docId: String, depth: Int): Boolean {
+            if (depth > 8) return false
+            val kids = ArrayList<Pair<String, Boolean>>()
+            val query = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            runCatching {
+                context.contentResolver.query(
+                    query,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    ),
+                    null, null, null,
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0) ?: continue
+                        val dir = c.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR
+                        kids.add(id to dir)
+                    }
+                }
+            }.getOrElse { return false }   // не прочитать — «не судим», папку оставляем
+            var empty = true
+            for ((id, isDir) in kids) {
+                if (isDir) {
+                    if (walk(id, depth + 1)) {
+                        val u = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                        val ok = runCatching {
+                            DocumentsContract.deleteDocument(context.contentResolver, u)
+                        }.getOrDefault(false)
+                        if (ok) removed++ else empty = false
+                    } else {
+                        empty = false
+                    }
+                } else {
+                    empty = false
+                }
+            }
+            return empty && kids.isNotEmpty()
+        }
+        runCatching { walk(rootDocId, 0) }
+        return removed
+    }
+
+    @Synchronized
     fun treeResolver(context: Context): TreePaths? {
         val treeStr = prefs(context).getString(LibraryActivity.KEY_TREE, null) ?: return null
         if (!AllFiles.granted(context)) return null

@@ -425,11 +425,26 @@ object BookStore {
 
     @Synchronized
     fun remove(context: Context, uri: String) {
+        removeAll(context, listOf(uri))
+    }
+
+    /** Снять с полки сразу несколько адресов (06.12.2026, из правки участника):
+     *  книга и её близнецы уходят ОДНИМ сохранением полки, а не по одному —
+     *  иначе между снятиями файл полки успевал побывать промежуточным.
+     *  Возвращает снятые записи: вызывающему нужны их адреса, чтобы убрать кэш
+     *  разбора и спрятать файлы от скана. */
+    @Synchronized
+    fun removeAll(context: Context, uris: Collection<String>): List<BookRecord> {
+        if (uris.isEmpty()) return emptyList()
+        val set = uris.toHashSet()
+        val current = all(context)
+        val gone = current.filter { it.uri in set }
+        if (gone.isEmpty()) return emptyList()
         // Книга уходит с полки — её книжные правила в словаре уходят вместе с ней
         // (28.09.2026, просьба Сержа: «чтобы это уходило вместе с книгой удаляемой»).
-        val rec = all(context).firstOrNull { it.uri == uri }
-        if (rec != null) runCatching { Dict.forgetBook(context, rec.name) }
-        save(context, all(context).filterNot { it.uri == uri })
+        gone.forEach { runCatching { Dict.forgetBook(context, it.name) } }
+        save(context, current.filterNot { it.uri in set })
+        return gone
     }
 
     /** Переписать адрес записи, оставив книгу на полке как была (30.09.2026).

@@ -2436,6 +2436,16 @@ class LibraryActivity(private val act: SectionActivity) {
                     "(добавлено $added)"
             )
         }
+        // 06.12.2026 (просьба Сержа: «пустые папки убирать самим, а пункт из меню
+        // убрать»): уборка идёт и на пути через системную папку — чтобы работала
+        // и без «Доступа ко всем файлам». Идём по дереву тем же запросом, что и
+        // скан, и удаляем папки, где не осталось ни файлов, ни подпапок.
+        val dirs = runCatching { BookDelete.sweepEmptyDirsSaf(act, tree, treeDocId) }
+            .getOrElse { e ->
+                Diag.log(act, "shelf", "уборка пустых папок через систему не вышла: ${e.message}")
+                0
+            }
+        if (dirs > 0) Diag.log(act, "shelf", "скан: заодно убрал пустых папок (через систему) — $dirs")
         return ScanReport(added, skippedHidden)
     }
 
@@ -2585,8 +2595,16 @@ class LibraryActivity(private val act: SectionActivity) {
      *  Записи делаем с адресом `file://` — по нему книга открывается так же, как
      *  скопированная в память приложения. Существующие записи не трогаем, скрытые
      *  меткой «не возвращать при скане» — пропускаем. */
-    private fun scanByFiles(tp: BookDelete.TreePaths): ScanReport =
-        scanFilesUnder(tp.dir, "папка книг")
+    private fun scanByFiles(tp: BookDelete.TreePaths): ScanReport {
+        val report = scanFilesUnder(tp.dir, "папка книг")
+        // 06.12.2026 (просьба Сержа: «чтобы пустые папки убирались сами, а пункт
+        // из меню убрать»): уборка пустых папок живёт ЗДЕСЬ, в обычном скане
+        // папки книг. Скан и так обходит дерево — лишних запросов нет, отдельного
+        // пункта меню не нужно. Молча: об этом просили один раз и навсегда.
+        val dirs = runCatching { BookDelete.sweepEmptyDirs(act, tp.dir) }.getOrDefault(0)
+        if (dirs > 0) Diag.log(act, "shelf", "скан: заодно убрал пустых папок — $dirs")
+        return report
+    }
 
     /** Скан ЛЮБОЙ папки напрямую с диска (файлами, без SAF): общий механизм для
      *  главной папки книг (запасный путь, 29.10.2026) и для ДОПОЛНИТЕЛЬНЫХ
