@@ -87,6 +87,12 @@ class VoicePicker(
         /** Текущий голос: у книги он может быть свой, не из настроек. */
         fun currentVoice(): String?
 
+        /** Текущий движок — тот, что выбран в наборе ПРЯМО СЕЙЧАС (в панели
+         *  читалки он ещё не записан в настройки до закрытия панели). Образец
+         *  голоса обязан звучать им, иначе после смены движка звучит прежний
+         *  (жалоба Сержа 07.12.2026, журнал 01:59). */
+        fun currentEngine(): String?
+
         /** Галочка «Запомнить для текущей книги». */
         fun rememberChecked(): Boolean
         fun rememberChanged(checked: Boolean)
@@ -1064,21 +1070,57 @@ class VoicePicker(
      *  «пусть звучит». */
     private val main = Handler(Looper.getMainLooper())
 
-    fun playSample(voiceName: String? = null) {
+    fun playSample(voiceName: String? = null, engineName: String? = host.currentEngine()) {
         // Два голоса разом звучать не должны: читалка точно молчит (книгу ставим
         // на паузу), но движок мог остаться в чужом окне.
         ReaderEngine.pausePlayback()
         val p = SampleVoice.take(ctx)
-        if (p.isReady) {
-            speakSample(p, voiceName)
+        // 07.12.2026, жалоба Сержа «выбрал такой движок, а читает предыдущий»,
+        // журнал 02:10: образец брал движок ИЗ НАСТРОЕК, а в панели читалки выбор
+        // пишется в настройки только при её закрытии. Поэтому после смены движка
+        // образец звучал прежним движком и прежним голосом (в журнале
+        // «переключаю движок: системный → ru.kost.ruvoice» сразу после того, как
+        // набор применил TeraTTS). Теперь движок образца — тот, что выбран в
+        // наборе сейчас; null значит «системный».
+        val want = engineName
+        if (p.isReady && p.enginePackage == want) {
+            speakWithVoiceList(p, voiceName)
             return
         }
-        p.setEngine(prefs.getString(MainActivity.KEY_ENGINE, null)) { ok ->
+        p.setEngine(want) { ok ->
             main.post {
-                if (ok) speakSample(p, voiceName)
+                if (ok) speakWithVoiceList(p, voiceName)
                 else host.toast(ctx.getString(R.string.voice_preview_failed))
             }
         }
+    }
+
+    /** Сказать образец, но сперва дождаться СПИСКА ГОЛОСОВ НЫНЕШНЕГО движка.
+     *
+     *  Почему ждать. Сразу после [SpeechPlayer.setEngine] список голосов ещё от
+     *  прежнего движка, и [SpeechPlayer.applySpeedAndVoice] по своему же правилу
+     *  («список не пришёл — голос не трогаю») выбранный голос не ставит. Образец
+     *  тогда звучал голосом движка по умолчанию — для человека это опять
+     *  «выбрал один голос, а слышу другой». Ждём не дольше четырёх секунд:
+     *  движок, который список не отдаёт, всё равно должен сказать образец. */
+    private fun speakWithVoiceList(p: SpeechPlayer, voiceName: String?) {
+        if (p.voicesFresh) {
+            speakSample(p, voiceName)
+            return
+        }
+        var spoken = false
+        val go = {
+            if (!spoken) {
+                spoken = true
+                speakSample(p, voiceName)
+            }
+        }
+        Diag.log(
+            ctx, "tts",
+            "образец: жду список голосов движка ${p.enginePackage ?: "системный"}"
+        )
+        p.refreshVoices { main.post { go() } }
+        main.postDelayed({ go() }, 4000)
     }
 
     private fun speakSample(p: SpeechPlayer, voiceName: String? = null) {
@@ -1089,7 +1131,15 @@ class VoicePicker(
         // 29.11.2026: голос называет тот, кто его только что выбрал. Через настройки
         // он ещё не сохранён (панель пишет их при закрытии), и образец звучал бы
         // ПРЕЖНИМ голосом — то есть ровно то, на что жаловался Серж.
-        (voiceName ?: prefs.getString(MainActivity.KEY_VOICE, null))?.let { p.selectVoice(it) }
+        val name = voiceName ?: prefs.getString(MainActivity.KEY_VOICE, null)
+        name?.let { p.selectVoice(it) }
+        // 07.12.2026: одной строкой видно, ЧЕМ звучит образец. По ней разбирается
+        // жалоба «выбрал один движок, а слышу прежний»: движок и голос образца
+        // должны совпадать с теми, что стоят в наборе.
+        Diag.log(
+            ctx, "tts",
+            "образец: движок ${p.enginePackage ?: "системный"}, прошу голос ${name ?: "движковый"}"
+        )
         // 19.10.2026, разбор журнала тестера («голоса не переключаются»):
         // образец фразы — всегда ОДИН И ТОТ ЖЕ текст, а кэш сыгранных ищет звук
         // по тексту. Поэтому после смены голоса играл файл ПРЕЖНЕГО голоса:

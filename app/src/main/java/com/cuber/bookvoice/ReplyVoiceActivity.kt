@@ -583,6 +583,12 @@ class ReplyVoiceActivity : RowsActivity() {
         override fun currentVoice(): String? =
             prefs().getString(MainActivity.KEY_REPLY_VOICE, null)
 
+        /** В этом окне образец говорит репликовым плеером (см. [togglePlay]),
+         *  а не [VoicePicker.playSample], — но движок назвать всё равно надо:
+         *  интерфейс общий. Берём тот, что выбран репликам. */
+        override fun currentEngine(): String? =
+            prefs().getString(MainActivity.KEY_REPLY_ENGINE, null)
+
         override fun rememberChecked(): Boolean = false
 
         override fun rememberChanged(checked: Boolean) {}
