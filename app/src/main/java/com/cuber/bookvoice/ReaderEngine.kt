@@ -994,9 +994,7 @@ internal object ReaderEngine {
         val real = if (ch == null || ch.autoTitle) "" else ch.title?.trim().orEmpty()
         val no = printedNosArr.getOrNull(chapterIdx)?.takeIf { it > 0 }
         val head = when {
-            real.isNotEmpty() ->
-                if (real.length > titleLimit) real.take(titleLimit).trimEnd() + "…"
-                else real
+            real.isNotEmpty() -> cutAtWord(real, titleLimit)
             // Названия нет — прежний счёт: напечатанный в книге номер, иначе
             // по счёту разбора.
             no != null -> "Глава $no из $printedNosTotal"
@@ -1022,6 +1020,25 @@ internal object ReaderEngine {
     /** Предел длины названия в строке места: длинное название и на слух долго, и
      *  в строку не влезает. */
     private val PLACE_TITLE_LIMIT = 60
+
+    /** Рез названия ПО ГРАНИЦЕ СЛОВА (09.12.2026, просьба Сержа: «наск… — кусок
+     *  слова, так не надо»). Отступаем к последнему пробелу в лимите, обрезаем
+     *  висячие знаки препинания и одиночную букву на отрыве («из-за», «а»);
+     *  слово длиннее лимита — деваться некуда, режем в нём. Многоточие говорит,
+     *  что название продолжится в окне «Книга и место». */
+    private fun cutAtWord(s: String, limit: Int): String {
+        if (s.length <= limit) return s
+        var head = s.take(limit)
+        val sp = head.lastIndexOf(' ')
+        if (sp > limit / 2) head = head.take(sp)
+        head = head.trimEnd(' ', ',', '.', ':', ';', '!', '?', '-', '–', '—',
+            '«', '»', '"', '(', ')', '[', ']', '/')
+        // одинокая буква на конце («... а») — тоже отрывок, убираем
+        if (head.isNotEmpty() && head.takeLast(2).startsWith(' ')) {
+            head = head.substring(0, head.length - 1).trimEnd()
+        }
+        return if (head.isEmpty()) s.take(limit) + "…" else "$head…"
+    }
 
     /** «глава 5», «Глава 12», «главе 3» — число из названия главы. */
     private val PRINTED_CHAPTER_NO = Regex("(?i)\\bглав[аыуе]?\\s*(\\d{1,4})")
@@ -2782,11 +2799,8 @@ internal object ReaderEngine {
             }
             val title = bk.chapters.getOrNull(chapterIdx)?.title?.trim().orEmpty()
             // Длинный заголовок в шторке не поместится и на слух тянется долго.
-            val short = if (title.length > CARD_TITLE_LIMIT) {
-                title.take(CARD_TITLE_LIMIT).trimEnd() + "…"
-            } else {
-                title
-            }
+            // 09.12.2026: рез тоже по слову (см. [cutAtWord]).
+            val short = cutAtWord(title, CARD_TITLE_LIMIT)
             // 08.12.2026: с названиями в строке места голова карточки и есть
             // название — второй раз его не лепим («Глагол нечестия · 42%», а не
             // «Глагол нечестия · 42% · Глагол нечестия»).
