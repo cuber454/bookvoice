@@ -256,18 +256,20 @@ class SettingsActivity(private val act: SectionActivity) {
     private var expertListed: Boolean? = null
 
     // Пункты конструктора экрана чтения (#58) — порядок показа в разделе.
-    private val readerUi: List<Pair<Int, String>> = listOf(
-        R.string.ui_play_title to MainActivity.KEY_UI_PLAY,
-        R.string.ui_voice_title to MainActivity.KEY_UI_VOICE,
-        R.string.ui_slider_title to MainActivity.KEY_UI_SLIDER,
-        R.string.ui_position_title to MainActivity.KEY_UI_POSITION,
-        R.string.ui_stats_title to MainActivity.KEY_UI_STATS,
-        R.string.ui_toc_title to MainActivity.KEY_UI_TOC,
-        R.string.ui_bookmark_title to MainActivity.KEY_UI_BOOKMARK,
-        R.string.ui_speed_title to MainActivity.KEY_UI_SPEED,
-        R.string.ui_search_title to MainActivity.KEY_UI_SEARCH,
+    // Третье значение — включено ли по умолчанию (08.12.2026: «прочитано/
+    // осталось» ушло с экрана в окно «Книга и место», галочка осталась).
+    private val readerUi: List<Triple<Int, String, Boolean>> = listOf(
+        Triple(R.string.ui_play_title, MainActivity.KEY_UI_PLAY, true),
+        Triple(R.string.ui_voice_title, MainActivity.KEY_UI_VOICE, true),
+        Triple(R.string.ui_slider_title, MainActivity.KEY_UI_SLIDER, true),
+        Triple(R.string.ui_position_title, MainActivity.KEY_UI_POSITION, true),
+        Triple(R.string.ui_stats_title, MainActivity.KEY_UI_STATS, false),
+        Triple(R.string.ui_toc_title, MainActivity.KEY_UI_TOC, true),
+        Triple(R.string.ui_bookmark_title, MainActivity.KEY_UI_BOOKMARK, true),
+        Triple(R.string.ui_speed_title, MainActivity.KEY_UI_SPEED, true),
+        Triple(R.string.ui_search_title, MainActivity.KEY_UI_SEARCH, true),
         // #101: «⋮ Ещё» в читалке — меню «Действия» (вернуться на предыдущее место).
-        R.string.ui_more_title to MainActivity.KEY_UI_MORE,
+        Triple(R.string.ui_more_title, MainActivity.KEY_UI_MORE, true),
     )
 
     /** Смена папки с книгами — SAF-дерево выбирает хост (у страницы нет своего
@@ -979,6 +981,8 @@ class SettingsActivity(private val act: SectionActivity) {
         override fun rememberChanged(checked: Boolean) = Unit
 
         override fun currentVoice(): String? = prefs.getString(MainActivity.KEY_VOICE, null)
+
+        override fun currentEngine(): String? = prefs.getString(MainActivity.KEY_ENGINE, null)
 
         override fun engineApplied(pkg: String) {
             prefs.edit().putString(MainActivity.KEY_ENGINE, pkg).apply()
@@ -2071,7 +2075,7 @@ class SettingsActivity(private val act: SectionActivity) {
         screenTitle(getString(R.string.show_group_title))
         content().removeAllViews()
         addHint(getString(R.string.reader_group_hint))
-        readerUi.forEach { (res, key) -> addCheck(res, key, true) }
+        readerUi.forEach { (res, key, def) -> addCheck(res, key, def) }
         // 12.11.2026, просьба Сержа: «может, настройку добавить, чтобы
         // настраивался этот статус — какие-то варианты, чтобы были предложения».
         // Стоит СРАЗУ под галочкой строки места: там решают, ВИДНА ли строка, а
@@ -2115,7 +2119,7 @@ class SettingsActivity(private val act: SectionActivity) {
      *  строка подраздела: по ней слышно, что что-то убрано, не заходя внутрь. */
     private fun hiddenReaderUiCount(): Int {
         var n = 0
-        for ((_, key) in readerUi) if (!prefs.getBoolean(key, true)) n++
+        for ((_, key, def) in readerUi) if (!prefs.getBoolean(key, def)) n++
         for (b in MainActivity.READER_BUTTONS) if (!prefs.getBoolean(b.uiKey, true)) n++
         return n
     }

@@ -107,7 +107,14 @@ internal object ReaderEngine {
     var book: BookDocument? = null
     var chapterIdx = 0
     var sentenceIdx = 0
+    /** Флаг чтения. Сетка 08.12.2026: смена флага ведёт ещё и хронометраж дня
+     *  ([DayRead]) — окно «Книга и место» показывает «прочитано сегодня». */
     var playing = false
+        set(v) {
+            if (field == v) return
+            field = v
+            runCatching { DayRead.note(ctx, v) }
+        }
 
     /** 19.10.2026 (просьба Сержа): «при выборе голоса этим голосом зачитать
      *  последнюю единицу текста». Взведён — звучит РОВНО одна фраза с текущего
@@ -963,39 +970,53 @@ internal object ReaderEngine {
     private var printedNosArr: IntArray = IntArray(0)
     private var printedNosTotal: Int = 0
 
-    /** Строка места для экрана, карточки и озвучки: «Глава 5 из 21» — по номеру
-     *  из книги, а если номеров в названиях нет, прежняя «Глава 8 из 25» по счёту
-     *  разбора. [withSentence] добавляет « · предложение 185» (12.11.2026: писать
-     *  ли его, решает настройка [PlaceLine]). */
-    fun chapterPlaceLine(withSentence: Boolean = true): String {
+    /** Строка места для экрана, карточки и озвучки (08.12.2026, просьба Сержа:
+     *  «пишем название главы и предложение такое-то — просто всё»). Первый вариант
+     *  — НАСТОЯЩЕЕ НАЗВАНИЕ главы из книги: «Глагол нечестия, или оправдание
+     *  порока · предложение 12». Счёт «Глава N из M» — только когда называть
+     *  нечего: глава без своего заголовка или с придуманным разборщиком
+     *  («Стр. 14» у PDF); числа там берём из названия книги, как учил разбор
+     *  30.10.2026 («пишет глава восьмая, а в книге пятая»). [withSentence]
+     *  добавляет « · предложение K» — решает настройка [PlaceLine].
+     *  08.12.2026 (просьба Сержа «чтобы влезало»): [withPercent] дописывает в
+     *  конец « · N%» — экранная строка теперь ВМЕСТО строки «прочитано/осталось»,
+     *  а [titleLimit] режет название главы для одной строки (окно и озвучка
+     *  прыжка зовут без лимита — там полное название нужнее). */
+    fun chapterPlaceLine(
+        withSentence: Boolean = true,
+        withPercent: Boolean = false,
+        titleLimit: Int = PLACE_TITLE_LIMIT,
+    ): String {
         val bk = book ?: return ""
         refreshPrintedChapterNos()
+        val ch = bk.chapters.getOrNull(chapterIdx)
+        // Название СВОЁ (не выдуманное разбором) — оно и есть голова строки.
+        val real = if (ch == null || ch.autoTitle) "" else ch.title?.trim().orEmpty()
         val no = printedNosArr.getOrNull(chapterIdx)?.takeIf { it > 0 }
         val head = when {
+            real.isNotEmpty() ->
+                if (real.length > titleLimit) real.take(titleLimit).trimEnd() + "…"
+                else real
+            // Названия нет — прежний счёт: напечатанный в книге номер, иначе
+            // по счёту разбора.
             no != null -> "Глава $no из $printedNosTotal"
-            // Книга нумерует главы, а у этой номера нет (предисловие, титул,
-            // выходные данные). Тогда называем её СВОИМ названием: «предисловие»
-            // понятнее, чем «глава третья».
-            printedNosTotal > 0 -> {
-                val t = bk.chapters.getOrNull(chapterIdx)
-                    ?.takeIf { !it.autoTitle }?.title?.trim().orEmpty()
-                if (t.isEmpty()) "Глава ${chapterIdx + 1} из ${bk.chapters.size}"
-                else if (t.length > PLACE_TITLE_LIMIT) t.take(PLACE_TITLE_LIMIT).trimEnd() + "…"
-                else t
-            }
             else -> "Глава ${chapterIdx + 1} из ${bk.chapters.size}"
         }
-        if (!withSentence) return head
-        val cur = bk.chapters.getOrNull(chapterIdx)?.sentences
-        val pos = if (cur != null && cur.isNotEmpty()) {
-            // 12.11.2026, просьба Сержа: «вернуть в статус прочитанного, чтобы
-            // предложение тоже показывало, сколько прочитано — глава 5,
-            // предложение 185». Пишем СЛОВОМ и БЕЗ «из N»: человеку нужен счётчик
-            // прочитанного, а не дробь (дробь «271 из 614» он в 30.10 просил
-            // убрать).
-            " · предложение ${sentenceIdx.coerceIn(0, cur.size - 1) + 1}"
-        } else ""
-        return head + pos
+        val parts = ArrayList<String>()
+        parts.add(head)
+        if (withSentence) {
+            val cur = ch?.sentences
+            if (cur != null && cur.isNotEmpty()) {
+                // 12.11.2026, просьба Сержа: «вернуть в статус прочитанного, чтобы
+                // предложение тоже показывало, сколько прочитано — глава 5,
+                // предложение 185». Пишем СЛОВОМ и БЕЗ «из N»: человеку нужен счётчик
+                // прочитанного, а не дробь (дробь «271 из 614» он в 30.10 просил
+                // убрать).
+                parts.add("предложение ${sentenceIdx.coerceIn(0, cur.size - 1) + 1}")
+            }
+        }
+        if (withPercent) parts.add("${readPercentNow()}%")
+        return parts.joinToString(" · ")
     }
 
     /** Предел длины названия в строке места: длинное название и на слух долго, и
@@ -2766,7 +2787,13 @@ internal object ReaderEngine {
             } else {
                 title
             }
+            // 08.12.2026: с названиями в строке места голова карточки и есть
+            // название — второй раз его не лепим («Глагол нечестия · 42%», а не
+            // «Глагол нечестия · 42% · Глагол нечестия»).
+            val s = short.trimEnd('…')
+            val dup = s.isNotEmpty() && base.contains(s)
             when {
+                dup -> base
                 short.isEmpty() -> base
                 base.isEmpty() -> short
                 else -> "$base · $short"
@@ -3268,6 +3295,24 @@ internal object ReaderEngine {
      *  перерисовывает вызывающий. false — книгу/главу взять неоткуда. */
     fun placeFromScroll(ch: Int, s: Int): Boolean {
         val bk = book ?: return false
+        // 07.12.2026 (журнал тестера 09:52, проба 306): ВТОРАЯ ПОЛОВИНА ЗАЦИКЛИВАНИЯ.
+        // Книга дочитана (100%), статус «прочитана» уже записан, а через 300 мс
+        // просыпается отложенная проверка прокрутки (onPlayStateChanged) и берёт
+        // цель ленты, накопленную ПОСЛЕДНИМ авто-ходом за голосом, — та стояла на
+        // предл. 20 (лента не доехала до конца). Место откатывалось на 96%, а
+        // writePlaceToRecord по своему правилу «ушёл от конца — статус читается»
+        // снимал с книги «прочитана». Дальше служебная фраза «Книга прочитана»
+        // попадала в прямой способ с живым указателем 21/20, очередь движка
+        // наполнялась следующими двумя фразами и ходила по кругу (см.
+        // [SpeechPlayer.topUpDirectQueue]). Пока конец книги не отзвучал и вопрос
+        // про удаление не снят, прокрутка — не выбор человека, место НЕ двигаем.
+        if (endAnnouncePending || endAnnounceSpeaking) {
+            Diag.log(
+                ctx, "activity",
+                "книга дочитана — цель ленты не принимаю: место остаётся на конце"
+            )
+            return false
+        }
         val cur = bk.chapters.getOrNull(ch)?.sentences ?: return false
         if (cur.isEmpty()) return false
         rewindFloor = null

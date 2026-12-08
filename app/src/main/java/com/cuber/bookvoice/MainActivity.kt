@@ -574,6 +574,16 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         binding.btnVoice.setOnClickListener { toggleVoicePanel() }
         binding.btnVoiceClose.setOnClickListener { hideVoicePanel() }
         binding.btnToc.setOnClickListener { showTocDialog() }
+        // 08.12.2026, просьба Сержа: имя книги и строка места — кнопки в окно
+        // «Книга и место» (автор, глава целиком, счётчики, время). Оба вида и
+        // без того в обходе; clickable сам говорит диктору «двойной тап —
+        // открыть», отдельной подсказки не просит.
+        binding.tvHeader.setOnClickListener { showBookInfo() }
+        // 08.12.2026, вечер (решение Сержа «только оглавление»): тап по СТРОКЕ
+        // Места открывает оглавление — смысл строки «где я», а оглавление и
+        // так встаёт на текущую главу с пометкой «сейчас». Статистика
+        // осталась за названием книги.
+        binding.tvPosition.setOnClickListener { showTocDialog() }
         // Поиск по книге: короткое нажатие — панель (поле, микрофон,
         // Назад/Далее/Закрыть); долгое — сразу голосовой ввод слова.
         // 12.11.2026, решение Сержа: кнопки «Найти» в панели больше нет — её
@@ -3185,13 +3195,16 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
 
     /** msg4809/4811: шапка читалки — ДВА элемента: название (заголовок окна, первая
      *  остановка) и под ним автор (вторая строка, своя остановка — свайп вправо от
-     *  названия). Автора нет — вторая строка прячется целиком, пустого элемента
-     *  обход не получает. */
+     *  названия).
+     *  08.12.2026, просьба Сержа: «убрать название книги и автора, они крадут
+     *  полезное пространство» — АВТОР С ЭКРАНА УШЁЛ совсем: он не меняется, а
+     *  узнать его можно в окне «Книга и место» (тап по названию или по строке
+     *  места). Строка осталась одна; если окно с автором когда-нибудь захотят
+     *  вернуть на экран — достаточно снять эту GONE. */
     private fun setReaderHeader(title: String, author: String?) {
         binding.tvHeader.text = title
-        val a = author?.takeIf { it.isNotBlank() }
-        binding.tvHeaderAuthor.text = a.orEmpty()
-        binding.tvHeaderAuthor.visibility = if (a == null) View.GONE else View.VISIBLE
+        binding.tvHeaderAuthor.text = author?.takeIf { it.isNotBlank() }.orEmpty()
+        binding.tvHeaderAuthor.visibility = View.GONE
         // 28.09.2026, по документации: имя окна читалки — имя панели. Диктор
         // объявляет его сам, когда панель появляется или меняется, поэтому отдельно
         // уводить фокус на заголовок ради названия книги больше не нужно.
@@ -3254,8 +3267,8 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
     /** Конструктор экрана (#58): по настройкам прячет или показывает элементы
      *  читалки. Вызывается при старте и при возврате из «Настроек» (onStart). */
     private fun applyReaderUi() {
-        fun show(key: String, v: View) {
-            v.visibility = if (prefs.getBoolean(key, true)) View.VISIBLE else View.GONE
+        fun show(key: String, v: View, def: Boolean = true) {
+            v.visibility = if (prefs.getBoolean(key, def)) View.VISIBLE else View.GONE
         }
         // msg5220: четыре кнопки прячутся по одной — после переназначения пара
         // врала бы (строка «главы», а за ней давно оглавление).
@@ -3266,7 +3279,10 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         show(KEY_UI_NEXT_CH, binding.btnNextChapter)
         show(KEY_UI_SLIDER, binding.seekProgress)
         show(KEY_UI_POSITION, binding.tvPosition)
-        show(KEY_UI_STATS, binding.tvStats)
+        // 08.12.2026, просьба Сержа: «прочитано/осталось» больше НЕ крадёт
+        // строку экрана — время переехало в окно «Книга и место» (тап по строке
+        // места). Галочка «Что показывать» остаётся: захочет — вернёт строку.
+        show(KEY_UI_STATS, binding.tvStats, def = false)
         show(KEY_UI_TOC, binding.btnToc)
         show(KEY_UI_BOOKMARK, binding.btnBookmark)
         show(KEY_UI_SEARCH, binding.btnSearch)
@@ -3365,8 +3381,16 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         // предложение 185». Пишется словом и без «из N»: это счётчик
         // прочитанного, а не дробь. Писать ли его вообще — выбор человека
         // ([PlaceLine]): «Глава и предложение» / «Только глава».
-        binding.tvPosition.text =
-            ReaderEngine.chapterPlaceLine(withSentence = PlaceLine.withSentence(this))
+        // 08.12.2026, просьба Сержа: строка места стала ОДНОЙ кнопкой на весь
+        // нижний блок — в неё переехал процент (раньше его несла строка
+        // «прочитано/осталось», она под своей галочкой, по умолчанию убрана с
+        // экрана), а название главы режется до одной строки. Тап — окно
+        // «Книга и место».
+        binding.tvPosition.text = ReaderEngine.chapterPlaceLine(
+            withSentence = PlaceLine.withSentence(this),
+            withPercent = true,
+            titleLimit = 34,
+        )
         syncSlider()
         updateStats()
     }
@@ -3566,6 +3590,103 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         dlg.show()
     }
 
+    /** ОКНО «КНИГА И МЕСТО» (08.12.2026, просьба Сержа: «автор с экрана долой,
+     *  всё в одно окно, по строчкам свайпами»). Открывается тапом по названию
+     *  книги или по строке места. Простой список строк — MaterialAlertDialog
+     *  с setItems: диктор ходит по ним свайпами, каждая читается целиком,
+     *  закрывается Назад. Никаких кнопок внутри: окно только показывает.
+     *  Числа берутся из того, что уже считается для слайдера, статистики и
+     *  полки; «сегодня» ведёт [DayRead]. */
+    private fun showBookInfo() {
+        val bk = book ?: return
+        val rec = currentUri?.let { BookStore.byUri(this, it) }
+        val pct = readPercent()
+        val rows = ArrayList<String>()
+        val author = bk.author?.takeIf { it.isNotBlank() }
+            ?: rec?.author?.takeIf { it.isNotBlank() }
+        rows.add("Автор: " + (author ?: "не указан"))
+        val ser = rec?.series?.takeIf { it.isNotBlank() }
+        if (ser != null) {
+            val no = rec?.seriesNo?.takeIf { it.isNotBlank() }
+            rows.add("Серия: $ser" + if (no != null) ", номер $no" else "")
+        }
+        val ch = bk.chapters.getOrNull(chapterIdx)
+        val chTitle = if (ch == null || ch.autoTitle) "" else ch.title?.trim().orEmpty()
+        if (chTitle.isNotEmpty()) rows.add("Глава: $chTitle")
+        else rows.add("Глава: " + ReaderEngine.chapterPlaceLine(withSentence = false))
+        val chSent = ch?.sentences?.size ?: 0
+        if (chSent > 0) rows.add(
+            "Предложение: ${(sentenceIdx + 1).coerceAtMost(chSent)} из $chSent в главе"
+        )
+        val total = chapterStart.lastOrNull() ?: 0
+        if (total > 0) rows.add(
+            "Книга: предложение ${currentGlobal() + 1} из $total · прочитано $pct%"
+        )
+        val today = DayRead.todayMinutes(this)
+        rows.add(
+            "Сегодня читали: " + if (today <= 0) "меньше минуты" else fmtMin(today.toFloat())
+        )
+        // Время всей книги и остаток — та же оценка, что была в скрытой строке
+        // «прочитано/осталось» (~150 слов/мин на скорости 1.0).
+        if (total > 0 && cumWords.size >= 2) {
+            val g = currentGlobal().coerceIn(0, total)
+            val wpm = (150f * currentSpeed()).coerceAtLeast(20f)
+            val readWords = cumWords.getOrNull(g) ?: 0L
+            val totalWords = cumWords.getOrNull(total) ?: readWords
+            rows.add("Всего в книге: примерно " + fmtMin(totalWords / wpm))
+            rows.add(
+                "Осталось читать: примерно " +
+                    fmtMin(((totalWords - readWords).coerceAtLeast(0L)) / wpm)
+            )
+        }
+        val last = rec?.lastOpenedAt ?: 0L
+        if (last > 0) rows.add("Последний раз читали: " + dayLabel(last))
+        val fileName = rec?.name ?: currentName ?: ""
+        if (fileName.isNotEmpty()) {
+            val ext = fileName.substringAfterLast('.', "")
+            var size = ""
+            val u = currentUri.orEmpty()
+            if (u.startsWith("file://")) {
+                val f = runCatching { File(Uri.parse(u).path ?: "") }.getOrNull()
+                if (f?.isFile == true) size = ", " + fmtKb(f.length())
+            } else if (u.startsWith("content://")) {
+                size = contentSizeLabel(u)
+            }
+            if (ext.isNotEmpty()) rows.add("Файл: $ext$size — $fileName")
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle((docDisplayTitle() ?: getString(R.string.app_name)) + " · $pct%")
+            .setItems(rows.toTypedArray(), null)
+            .show()
+    }
+
+    /** «сегодня», «вчера», иначе «8 декабря 2026». */
+    private fun dayLabel(ms: Long): String {
+        val now = java.util.Calendar.getInstance()
+        val then = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+        if (now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
+            now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)
+        ) return "сегодня"
+        now.add(java.util.Calendar.DAY_OF_YEAR, -1)
+        if (now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
+            now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)
+        ) return "вчера"
+        val f = java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale("ru"))
+        return f.format(java.util.Date(ms))
+    }
+
+    private fun fmtKb(b: Long): String =
+        if (b >= 1_048_576) "${"%.1f".format(b / 1_048_576.0)} МБ"
+        else "${((b + 1023) / 1024).coerceAtLeast(1)} КБ"
+
+    /** Размер content://-файла через провайдер; пусто, если не сказал. */
+    private fun contentSizeLabel(u: String): String = runCatching {
+        val cur = contentResolver.query(
+            Uri.parse(u), arrayOf(android.provider.OpenableColumns.SIZE), null, null, null,
+        ) ?: return ""
+        cur.use { if (it.moveToFirst() && !it.isNull(0)) ", " + fmtKb(it.getLong(0)) else "" }
+    }.getOrDefault("")
+
     /** Перепрыгнуть на глобальное предложение (слайдер перемотки). [announce] —
      *  подтверждать голосом, куда прыгнули: включаем на отпускании пальцевого
      *  драга; на пошаговых свайпах TalkBack не дублируем — их значение он и
@@ -3617,8 +3738,12 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         } else {
             ""
         }
+        // 08.12.2026: с новой строкой места название УЖЕ в начале строки —
+        // второй раз его не лепим, иначе при прыжке слышно «название, название».
+        val t = title.trimEnd('…')
+        val extra = if (t.isNotEmpty() && place.contains(t)) "" else title
         val head = kindRes?.let { getString(it) }
-        val body = listOf(place, title).filter { it.isNotBlank() }.joinToString(", ")
+        val body = listOf(place, extra).filter { it.isNotBlank() }.joinToString(", ")
         val txt = when {
             head == null -> body
             body.isBlank() -> head
@@ -5660,6 +5785,9 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         override fun togglePlay() = this@MainActivity.togglePlay()
 
         override fun currentVoice(): String? = voiceName
+
+        /** Движок, выбранный в наборе прямо сейчас (см. VoicePicker.Host). */
+        override fun currentEngine(): String? = player.enginePackage
 
         override fun rememberChecked(): Boolean = currentBookRecord()?.let {
             it.voiceEngine != null || it.voice != null || it.voiceSpeed != null

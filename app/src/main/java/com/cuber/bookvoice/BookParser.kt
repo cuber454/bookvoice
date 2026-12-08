@@ -1202,7 +1202,11 @@ object BookParser {
                     "description" -> inDescription = true
                     "book-title" -> if (inDescription) { target = "bt"; btBuf = StringBuilder() }
                     "author" -> if (inDescription) authorOpen = true
-                    "first-name", "last-name", "middle-name" -> if (authorOpen) {
+                    // 08.12.2026: FB2 допускает и короткое <name> вместо
+                    // first/last/middle (встречается у самиздата и выгрузок).
+                    // Раньше такой автор терялся молча: окно книги говорило
+                    // «не указан».
+                    "first-name", "last-name", "middle-name", "name" -> if (authorOpen) {
                         target = "name"
                         nameBuf = StringBuilder()
                     }
@@ -1226,7 +1230,7 @@ object BookParser {
                         if (bookTitle == null) bookTitle = btBuf.toString().trim()
                         target = ""
                     }
-                    "first-name", "last-name", "middle-name" -> if (target == "name") {
+                    "first-name", "last-name", "middle-name", "name" -> if (target == "name") {
                         val t = nameBuf.toString().trim()
                         if (t.isNotEmpty()) authorParts.add(t)
                         target = ""
