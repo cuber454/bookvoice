@@ -80,6 +80,43 @@ object SyncStore {
      *  он понимает, что синхронизация живая. */
     const val FILE_NAME = "BookVoice_sync.json"
 
+    // ——— СИНХРОНИЗАЦИЯ «ФАЙЛ НА УСТАНОВКУ» (08.12.2026, взято из правки
+    // участника, pull request #1) ———
+    //
+    // Проблема: телефон и планшет писали ОДИН общий файл. Записывался он целым
+    // содержимым, и пока один устройство держит сетевую паузу, другой успевал
+    // перезаписать всё своим снимком — место чтения первого исчезало молча.
+    // Теперь у каждой установки СВОЙ файл «BookVoice_sync_<id>.json», а общий
+    // старый читается как чередовой источник: обход собирает все файлы папки,
+    // сливает их между собой (книги — по «лучшему» снимку, цитаты и метки —
+    // объединением) и пишет только свой. Идентификатор установки лежит в
+    // noBackupFilesDir: системный бэкап не копирует его на другой телефон,
+    // значит восстановленный из бэкапа аппарат получит СВОЙ файл, а не станет
+    // писать «от имени» прежнего (тот самый случай клона, которого боится
+    // участник).
+
+    /** Имя этого файла установки: BookVoice_sync_<32 шестнадцатеричных>.json. */
+    fun ownDocName(c: Context): String = "BookVoice_sync_${installationId(c)}.json"
+
+    private val DOC_RE = Regex("^BookVoice_sync_[0-9a-f]{32}\\.json$")
+
+    /** Общий файл старой схемы или пофайловый любого телефона? */
+    fun isSyncDoc(name: String): Boolean = name == FILE_NAME || DOC_RE.matches(name)
+
+    /** Постоянный id установки. noBackupFilesDir не участвует в системном
+     *  облачном бэкапе и не переезжает с восстановлением — за то и выбран. */
+    private fun installationId(c: Context): String = synchronized(this) {
+        val f = java.io.File(c.noBackupFilesDir, "sync-installation")
+        val saved = runCatching { if (f.isFile) f.readText().trim() else "" }.getOrDefault("")
+        if (DOC_RE.matches("BookVoice_sync_$saved.json")) return@synchronized saved
+        val id = java.util.UUID.randomUUID().toString().replace("-", "")
+        runCatching {
+            f.parentFile?.mkdirs()
+            f.writeText(id)
+        }
+        id
+    }
+
     private const val KIND = "bvsync"
     private const val VERSION = 1
 
@@ -105,6 +142,11 @@ object SyncStore {
 
         fun read(c: Context): Remote
         fun write(c: Context, body: String): String?
+        // 08.12.2026 («файл на установку»): список файлов синхронизации и
+        // чтение/запись ПО ИМЕНИ. Старые read/write остаются запасным путём.
+        fun listDocs(c: Context): RemoteList
+        fun readDoc(c: Context, name: String): Remote
+        fun writeDoc(c: Context, name: String, body: String): String?
         fun listBooks(c: Context): RemoteList
         fun ensureBooks(c: Context): String?
         fun ensureTrash(c: Context): String?
@@ -117,6 +159,13 @@ object SyncStore {
         override val title = "Яндекс"
         override fun read(c: Context) = YandexDisk.read(c).let { Remote(it.body, it.error) }
         override fun write(c: Context, body: String) = YandexDisk.write(c, body)
+        override fun listDocs(c: Context) = YandexDisk.listSync(c).let {
+            RemoteList(it.list.map { e -> RemoteFile(e.name, e.size) }, it.error)
+        }
+        override fun readDoc(c: Context, name: String) =
+            YandexDisk.readNamed(c, name).let { Remote(it.body, it.error) }
+        override fun writeDoc(c: Context, name: String, body: String) =
+            YandexDisk.writeNamed(c, name, body)
         override fun listBooks(c: Context) = YandexDisk.listBooks(c).let {
             RemoteList(it.list.map { e -> RemoteFile(e.name, e.size) }, it.error)
         }
@@ -131,6 +180,13 @@ object SyncStore {
         override val title = "Google"
         override fun read(c: Context) = GoogleDrive.read(c).let { Remote(it.body, it.error) }
         override fun write(c: Context, body: String) = GoogleDrive.write(c, body)
+        override fun listDocs(c: Context) = GoogleDrive.listSync(c).let {
+            RemoteList(it.list.map { n -> RemoteFile(n, 0L) }, it.error)
+        }
+        override fun readDoc(c: Context, name: String) =
+            GoogleDrive.readNamed(c, name).let { Remote(it.body, it.error) }
+        override fun writeDoc(c: Context, name: String, body: String) =
+            GoogleDrive.writeNamed(c, name, body)
         override fun listBooks(c: Context) = GoogleDrive.listBooks(c).let {
             RemoteList(it.list.map { e -> RemoteFile(e.name, e.size) }, it.error)
         }
@@ -350,21 +406,27 @@ object SyncStore {
             cloudWhy(c)?.let { return finish(c, Result(0, 0, 0, it)) }
             val tree = folderFor(c)
                 ?: return finish(c, Result(0, 0, 0, c.getString(R.string.sync_err_no_dir)))
-            val remote = readRemote(c, tree)?.let { parse(it) }
+            // 08.12.2026 («файл на установку»): и в папке каждый телефон пишет
+            // СВОЙ файл, а чужие (и старый общий) только читает. Дальний снимок
+            // пуст, если файлов ещё нет, — это первый прогон, не ошибка.
+            val own = ownDocName(c)
+            val remote = readFolderDocs(c, tree, own)
             val local = collect(c)
-            val merged = merge(local, remote?.books ?: emptyList())
-            val (got, sent) = apply(c, merged, remote?.books ?: emptyList())
+            val merged = merge(local, remote.books)
+            val (got, sent) = apply(c, merged, remote.books)
             // Удаление — до записи файла и до подсчёта книг (msg6142): убранная
             // книга не должна ни уехать обратно в файл, ни остаться в плане.
-            val del = unionMarks(marks(c), remote?.del ?: emptyList())
+            val del = unionMarks(marks(c), remote.del)
             saveMarks(c, del)
             val gone = applyMarks(c, del)
-            if (!writeRemote(c, tree, dropDead(merged, del), remote?.quotes ?: emptyList(), del)) {
+            // Пишем СВОЙ файл; книга важнее порядка, как и в облаке. [merged],
+            // а не [remote.books]: свои свежие места обязаны попасть в файл.
+            if (!writeDocInTree(c, tree, own, dropDead(merged, del), remote.quotes, del)) {
                 return finish(c, Result(0, 0, 0, c.getString(R.string.sync_err_write)))
             }
             // Цитаты — второй блок файла (первый — книги).
             return finish(c, Result(
-                got, sent, remote?.quotes?.let { rq -> countNewQuotes(c, rq) } ?: 0, null,
+                got, sent, countNewQuotes(c, remote.quotes), null,
                 gone = gone.size,
             ))
         } catch (e: Exception) {
@@ -377,25 +439,30 @@ object SyncStore {
     /** Прогон через папку приложения в облаке (msg6114). Разбор, слияние и
      *  запись — те же самые; отличается только место, где лежит файл.
      *  [withBooks] — заливать ли книги (0.4.87, msg7031): у фонового прогона
-     *  false, книги уезжают только по кнопке. */
+     *  false, книги уезжают только по кнопке.
+     *
+     *  08.12.2026 («файл на установку»): читаем ВСЕ файлы синхронизации папки
+     *  (свой, чужие телефоны, старый общий), сливаем в один дальний снимок, а
+     *  пишем только СВОЙ файл. [Remote.error] любого файла не рвёт прогон:
+     *  пропускаем его с записью в журнал, а вот потеря входа — ошибка. */
     private fun syncCloud(c: Context, cloud: Cloud, withBooks: Boolean): Result {
-        val t = cloud.read(c)
-        if (t.error != null) return finish(c, Result(0, 0, 0, t.error))
-        val remote = t.body?.let { parse(it) }
-        val merged = merge(collect(c), remote?.books ?: emptyList())
-        val (got, sent) = apply(c, merged, remote?.books ?: emptyList())
+        val own = ownDocName(c)
+        val merged = readAllDocs(c, cloud, own)
+        val remote = merged.first ?: return finish(c, Result(0, 0, 0, merged.second))
+        val all = merge(collect(c), remote.books)
+        val (got, sent) = apply(c, all, remote.books)
         // Удаление — до плана книг (msg6142): убранная книга не должна попасть
         // ни в заливку, ни в забор, ни обратно в файл.
-        val del = unionMarks(marks(c), remote?.del ?: emptyList())
+        val del = unionMarks(marks(c), remote.del)
         saveMarks(c, del)
         val gone = applyMarks(c, del)
         val body = root(
-            dropDead(merged, del),
-            unionQuotes(QuoteStore.all(c), remote?.quotes ?: emptyList()),
+            dropDead(all, del),
+            unionQuotes(QuoteStore.all(c), remote.quotes),
             del,
         )
-        cloud.write(c, body.toString())?.let { return finish(c, Result(0, 0, 0, it)) }
-        Diag.log(c, "sync", "место синхронизации: ${cloud.title}")
+        cloud.writeDoc(c, own, body.toString())?.let { return finish(c, Result(0, 0, 0, it)) }
+        Diag.log(c, "sync", "место синхронизации: ${cloud.title} (файл установки)")
         // Книги (msg6130): заливаем то, чего на Диске ещё нет. Забор книг сюда не
         // входит — он тянет десятки мегабайт и на чужом тарифе, и это решение
         // владельца, а не фоновая подробность: книги забираются кнопкой.
@@ -1042,6 +1109,56 @@ object SyncStore {
         val del: List<Mark> = emptyList(),
     )
 
+    /** Дальний снимок из ВСЕХ файлов синхронизации облачной папки (08.12.2026,
+     *  «файл на установку»). Свой файл читается первым: ошибка на нём — потеря
+     *  входа, прогон прекращается с причиной (как раньше на общем файле).
+     *  Чужие файлы: не прочитался или не разобрался — журнал и дальше; список
+     *  папки недоступен — запасной чит старого общего файла, поведение как до
+     *  правки. Пустой облачной папке соответствует пустой Content — это не
+     *  ошибка. Возвращает (снимок или null, фатальная причина). */
+    private fun readAllDocs(c: Context, cloud: Cloud, own: String): Pair<Content?, String?> {
+        val fold = fun(a: Content?, b: Content): Content {
+            if (a == null) return b
+            return Content(
+                merge(a.books, b.books),
+                unionQuotes(a.quotes, b.quotes),
+                unionMarks(a.del, b.del),
+            )
+        }
+        val mine = cloud.readDoc(c, own)
+        if (mine.error != null) return null to mine.error
+        var acc: Content? = mine.body?.let { parse(it) }
+        val docs = cloud.listDocs(c)
+        if (docs.error != null) {
+            // Список папки недоступен — остаёмся на старом общем файле: читаем
+            // его (свой уже прочитан), пишем тоже своё — молчаливой порчи нет.
+            Diag.log(c, "sync", "список файлов синхронизации не получен: ${docs.error}")
+            val legacy = cloud.read(c)
+            if (legacy.error != null) return null to legacy.error
+            legacy.body?.let { parse(it) }?.let { acc = fold(acc, it) }
+            return (acc ?: Content()) to null
+        }
+        var peers = 0
+        for (f in docs.list) {
+            val name = f.name
+            if (name == own || !isSyncDoc(name)) continue
+            val r = cloud.readDoc(c, name)
+            if (r.error != null) {
+                Diag.log(c, "sync", "файл $name не прочитался: ${r.error}")
+                continue
+            }
+            val ct = r.body?.let { parse(it) }
+            if (ct == null) {
+                if (r.body != null) Diag.log(c, "sync", "файл $name не похож на наш — пропущен")
+                continue
+            }
+            acc = fold(acc, ct)
+            peers++
+        }
+        if (peers > 0) Diag.log(c, "sync", "сведено файлов установок: ${peers + 1}")
+        return (acc ?: Content()) to null
+    }
+
     private fun parse(text: String): Content? = runCatching {
         val o = JSONObject(text)
         if (o.optString("kind") != KIND) return@runCatching null
@@ -1100,13 +1217,110 @@ object SyncStore {
     }
 
     /** Пишем объединение: свои книги + чужие (в том числе те, которых у нас нет) +
-     *  цитаты, объединённые по id. */
-    private fun writeRemote(
-        c: Context, tree: Uri, books: List<SBook>, quotes: List<Quote>, del: List<Mark>,
+     *  цитаты, объединённые по id. «файл на установку» (08.12.2026): [books] —
+     *  УЖЕ слиток локального и дальнего, иначе свежие местные места пропали бы
+     *  из своего файла. */
+    private fun writeDocInTree(
+        c: Context, tree: Uri, name: String, books: List<SBook>, quotes: List<Quote>, del: List<Mark>,
     ): Boolean {
         val merged = root(books, unionQuotes(QuoteStore.all(c), quotes), del)
-        return writeFile(c, tree, merged.toString().toByteArray(Charsets.UTF_8))
+        return writeFile(c, tree, name, merged.toString().toByteArray(Charsets.UTF_8))
     }
+
+    /** Дальний снимок из ВСЕХ файлов синхронизации папки SAF (08.12.2026,
+     *  «файл на установку»). Свой читаем первым, потом старый общий (если он
+     *  ещё есть — с него однажды переезжают данные) и чужие пофайловые.
+     *  Список не читается — работаем только своим файлом плюс общий: хуже не
+     *  становится, молчаливой порчи нет. */
+    private fun readFolderDocs(c: Context, tree: Uri, own: String): Content {
+        val fold = fun(a: Content, b: Content): Content = Content(
+            merge(a.books, b.books),
+            unionQuotes(a.quotes, b.quotes),
+            unionMarks(a.del, b.del),
+        )
+        var acc = readDocInTree(c, tree, own)?.let { parse(it) } ?: Content()
+        val names = listDocsInTree(c, tree)
+        if (names == null) {
+            readDocInTree(c, tree, FILE_NAME)?.let { parse(it) }?.let { acc = fold(acc, it) }
+            return acc
+        }
+        for (n in names) {
+            if (n == own || !isSyncDoc(n)) continue
+            val ct = readDocInTree(c, tree, n)?.let { parse(it) } ?: continue
+            acc = fold(acc, ct)
+        }
+        return acc
+    }
+
+    private fun readDocInTree(c: Context, tree: Uri, name: String): String? = runCatching {
+        val doc = findFile(c, tree, name) ?: return@runCatching null
+        c.contentResolver.openInputStream(doc)?.use { it.readBytes().toString(Charsets.UTF_8) }
+    }.getOrNull()
+
+    /** Имена файлов синхронизации в папке; null — список не получен. */
+    private fun listDocsInTree(c: Context, tree: Uri): List<String>? = runCatching {
+        val treeDoc = DocumentsContract.getTreeDocumentId(tree)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeDoc)
+        val out = ArrayList<String>()
+        c.contentResolver.query(
+            children,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null,
+        )?.use { cur ->
+            while (cur.moveToNext()) {
+                val n = cur.getString(0) ?: continue
+                if (isSyncDoc(n)) out.add(n)
+            }
+        }
+        out
+    }.getOrNull()
+
+    private fun writeFile(
+        c: Context, tree: Uri, name: String, bytes: ByteArray,
+    ): Boolean = runCatching {
+        val existing = findFile(c, tree, name)
+        val doc = existing ?: DocumentsContract.createDocument(
+            // 08.12.2026 (ловушка, найденная на эмуляторе): createDocument не
+            // принимает TREE-uri — провайдер отвечает «Invalid URI». Родителем
+            // должен быть DOCUMENT того же дерева. Раньше этот путь срабатывал
+            // только когда файл уже существовал (открывался по найденному
+            // документу), а САМОЕ СОЗДАНИЕ в новой падке молча падало.
+            c.contentResolver,
+            DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)),
+            "application/json", name,
+        )
+        doc ?: return@runCatching false
+        // "wt" — запись с обнулением. Не всякий провайдер его понимает, поэтому
+        // при отказе пробуем обычный "w"; без обнуления в файле остались бы
+        // хвосты прежнего, более длинного содержимого.
+        val ok = runCatching {
+            c.contentResolver.openOutputStream(doc, "wt")?.use { it.write(bytes) }
+        }.isSuccess
+        if (!ok) {
+            c.contentResolver.openOutputStream(doc, "w")?.use { it.write(bytes) }
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun findFile(c: Context, tree: Uri, name: String): Uri? = runCatching {
+        val treeDoc = DocumentsContract.getTreeDocumentId(tree)
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeDoc)
+        c.contentResolver.query(
+            children,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            ),
+            null, null, null,
+        )?.use { cur ->
+            while (cur.moveToNext()) {
+                if (cur.getString(1) == name) {
+                    return@use DocumentsContract.buildDocumentUriUsingTree(tree, cur.getString(0))
+                }
+            }
+            null
+        }
+    }.getOrNull()
 
     /** Содержимое файла синхронизации. Одно и то же и для облачной папки, и для
      *  файла, который уносят руками (msg6086). */
@@ -1150,47 +1364,4 @@ object SyncStore {
 
     private fun deviceName(): String =
         runCatching { "${Build.MANUFACTURER} ${Build.MODEL}".trim() }.getOrDefault("Android")
-
-    private fun readRemote(c: Context, tree: Uri): String? = runCatching {
-        val doc = findFile(c, tree) ?: return@runCatching null
-        c.contentResolver.openInputStream(doc)?.use { it.readBytes().toString(Charsets.UTF_8) }
-    }.getOrNull()
-
-    private fun writeFile(c: Context, tree: Uri, bytes: ByteArray): Boolean = runCatching {
-        val existing = findFile(c, tree)
-        val doc = existing ?: DocumentsContract.createDocument(
-            c.contentResolver, tree, "application/json", FILE_NAME,
-        )
-        doc ?: return@runCatching false
-        // "wt" — запись с обнулением. Не всякий провайдер его понимает, поэтому
-        // при отказе пробуем обычный "w"; без обнуления в файле остались бы
-        // хвосты прежнего, более длинного содержимого.
-        val ok = runCatching {
-            c.contentResolver.openOutputStream(doc, "wt")?.use { it.write(bytes) }
-        }.isSuccess
-        if (!ok) {
-            c.contentResolver.openOutputStream(doc, "w")?.use { it.write(bytes) }
-        }
-        true
-    }.getOrDefault(false)
-
-    private fun findFile(c: Context, tree: Uri): Uri? = runCatching {
-        val treeDoc = DocumentsContract.getTreeDocumentId(tree)
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeDoc)
-        c.contentResolver.query(
-            children,
-            arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            ),
-            null, null, null,
-        )?.use { cur ->
-            while (cur.moveToNext()) {
-                if (cur.getString(1) == FILE_NAME) {
-                    return@use DocumentsContract.buildDocumentUriUsingTree(tree, cur.getString(0))
-                }
-            }
-            null
-        }
-    }.getOrNull()
 }

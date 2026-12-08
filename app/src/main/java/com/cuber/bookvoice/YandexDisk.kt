@@ -211,20 +211,65 @@ object YandexDisk {
     /** Одна книга в папке приложения. */
     class Entry(val name: String, val size: Long)
 
-    /** Содержимое папки книг. Пустой список — «книг там ещё нет»: это не ошибка,
+    /** Содержимое папки. Пустой список — «книг там ещё нет»: это не ошибка,
      *  папка появляется с первой заливкой. [error] — причина для владельца. */
-    class Items(val list: List<Entry> = emptyList(), val error: String? = null)
+    data class Items(val list: List<Entry> = emptyList(), val error: String? = null)
 
     /** Что лежит в папке книг. Только имена и размеры — за самими файлами идём
      *  отдельно и по одному. */
-    fun listBooks(c: Context): Items {
+    fun listBooks(c: Context): Items = listAt(c, BOOKS_DIR)
+
+    /** 08.12.2026 (синхронизация «файл на установку»): что лежит в корне папки
+     *  приложения — там файлы синхронизации, свои у каждого телефона. */
+    fun listSync(c: Context): Items =
+        listAt(c, "app:/").let { it.copy(list = it.list.filter { e -> SyncStore.isSyncDoc(e.name) }) }
+
+    /** Прочитать файл синхронизации по имени. */
+    fun readNamed(c: Context, name: String): Text {
+        val t = token(c) ?: return Text(error = c.getString(R.string.yandex_no_token))
+        return try {
+            val link = fileLink(c, t, "download", "app:/$name", missingOk = true)
+            when {
+                link.error != null -> Text(error = link.error)
+                link.body == null -> Text()
+                else -> client.newCall(Request.Builder().url(link.body).build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        Text(error = c.getString(R.string.yandex_err, "HTTP ${resp.code}"))
+                    } else {
+                        Text(body = resp.body?.string())
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Text(error = c.getString(R.string.yandex_err, e.message ?: ""))
+        }
+    }
+
+    /** Записать файл синхронизации по имени. null — получилось. */
+    fun writeNamed(c: Context, name: String, body: String): String? {
+        val t = token(c) ?: return c.getString(R.string.yandex_no_token)
+        return try {
+            val link = fileLink(c, t, "upload", "app:/$name", missingOk = false)
+            if (link.error != null) return link.error
+            val href = link.body ?: return c.getString(R.string.yandex_err, "нет ссылки на загрузку")
+            val put = Request.Builder().url(href).put(body.toRequestBody(JSON)).build()
+            client.newCall(put).execute().use { resp ->
+                if (!resp.isSuccessful) return c.getString(R.string.yandex_err, "HTTP ${resp.code}")
+            }
+            null
+        } catch (e: Exception) {
+            c.getString(R.string.yandex_err, e.message ?: "")
+        }
+    }
+
+    private fun listAt(c: Context, dir: String): Items {
         val t = token(c) ?: return Items(error = c.getString(R.string.yandex_no_token))
         return try {
             // limit по умолчанию — 20, для полки этого мало; 1000 — потолок Диска.
             // fields сужает ответ до имени и размера: полный список тянет ещё и
             // ссылки на каждый файл, а они нам здесь не нужны.
             val url = Uri.parse(API).buildUpon()
-                .appendQueryParameter("path", BOOKS_DIR)
+                .appendQueryParameter("path", dir)
                 .appendQueryParameter("limit", "1000")
                 .appendQueryParameter("fields", "_embedded.items.name,_embedded.items.size")
                 .build()

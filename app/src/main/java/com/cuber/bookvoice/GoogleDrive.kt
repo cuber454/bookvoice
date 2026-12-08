@@ -183,33 +183,51 @@ object GoogleDrive {
 
     // ---------------- Файл синхронизации и книги ----------------
 
-    /** Файл синхронизации. [Text.body] == null — файла ещё нет (первый прогон),
-     *  это не ошибка, как и у Яндекса. */
-    fun read(c: Context): Text {
+    /** 08.12.2026 (синхронизация «файл на установку», просьба Сержа разбирать
+     *  по одному из правки участника): имена всех файлов синхронизации в
+     *  служебной папке — общий «BookVoice_sync.json» и пофайловые
+     *  «BookVoice_sync_<id>.json» каждого телефона. */
+    class Names(val list: List<String> = emptyList(), val error: String? = null)
+
+    fun listSync(c: Context): Names {
+        val t = token(c)
+        if (t.error != null) return Names(error = t.error)
+        val tok = t.body ?: return Names(error = c.getString(R.string.google_no_token))
+        val all = list(c, tok)
+        if (all.error != null) return Names(error = all.error)
+        return Names(list = all.list.map { it.name }.filter { SyncStore.isSyncDoc(it) }.distinct())
+    }
+
+    /** Прочитать файл синхронизации по имени. */
+    fun readNamed(c: Context, name: String): Text {
         val t = token(c)
         if (t.error != null) return t
         val tok = t.body ?: return Text(error = c.getString(R.string.google_no_token))
-        val found = find(c, tok, SYNC_NAME)
+        val found = find(c, tok, name)
         if (found.error != null) return Text(error = found.error, needConsent = found.needConsent)
         val id = found.id ?: return Text()
         val got = media(c, tok, id)
         return Text(body = got.body, error = got.error, needConsent = got.needConsent)
     }
 
-    /** Кладём файл синхронизации в служебную папку. null — получилось. */
-    fun write(c: Context, body: String): String? {
+    /** Записать файл синхронизации по имени. null — получилось. */
+    fun writeNamed(c: Context, name: String, body: String): String? {
         val t = token(c)
         if (t.error != null) return t.error
         val tok = t.body ?: return c.getString(R.string.google_no_token)
-        val found = find(c, tok, SYNC_NAME)
+        val found = find(c, tok, name)
         if (found.error != null) return found.error
         val data = body.toByteArray(Charsets.UTF_8)
-        return if (found.id == null) {
-            create(c, tok, SYNC_NAME, data.toRequestBody(JSON))
-        } else {
-            update(c, tok, found.id, data.toRequestBody(JSON))
-        }
+        return if (found.id == null) create(c, tok, name, data.toRequestBody(JSON))
+        else update(c, tok, found.id, data.toRequestBody(JSON))
     }
+
+    /** Файл синхронизации. [Text.body] == null — файла ещё нет (первый прогон),
+     *  это не ошибка, как и у Яндекса. */
+    fun read(c: Context): Text = readNamed(c, SYNC_NAME)
+
+    /** Кладём файл синхронизации в служебную папку. null — получилось. */
+    fun write(c: Context, body: String): String? = writeNamed(c, SYNC_NAME, body)
 
     /** Что лежит в папке книг. Только имена и размеры — за самими файлами идём
      *  отдельно и по одному. Книгами считаем всё, кроме файла синхронизации и
