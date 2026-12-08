@@ -526,9 +526,17 @@ object SyncStore {
         val items = cloud.listBooks(c)
         val listErr = items.error
         if (listErr != null) return BookPlan(error = listErr)
-        val remote = items.list.associateBy { key(it.name) }
+        val remote = items.list.associateBy { it.name }
         val local = BookStore.all(c)
-        val localKeys = local.map { key(it.name) }.toHashSet()
+        // 09.12.2026 (просьба Сержа «книг куча, а на Диске две»): на Диск книга
+        // уезжает под ПОНЯТНЫМ именем — автор и название из самой книги, — а не
+        // «download.fb2.zip». Оба телефона выводят это имя из одних метаданных,
+        // поэтому оно совпадает, и тридцать одноимённых файлов перестают быть
+        // одной книгой. Старые файлы на Диске остаются на месте: книгу считаем
+        // залитой, если на Диске есть файл с её прежним именем и тем же размером.
+        val names = cloudNameMap(c)
+        val localKeys = HashSet<String>()
+        local.forEach { r -> localKeys.add(key(r.name)); names[r.uri]?.let { localKeys.add(key(it)) } }
         val up = ArrayList<BookRecord>()
         var upBytes = 0L
         // 0.4.84 (msg7013): имена, уже попавшие в план этого прогона, и жалоба
@@ -540,7 +548,6 @@ object SyncStore {
         // несходящийся размер пишем в журнал.
         val inPlan = HashSet<String>()
         for (rec in local) {
-            val k = key(rec.name)
             // Мёртвая запись (файла за ней нет) в план не идёт: иначе прогон
             // каждый раз спотыкается об неё и говорит «не залилось».
             if (BookStore.fileGone(c, rec.uri)) {
@@ -548,7 +555,12 @@ object SyncStore {
                 continue
             }
             val size = sizeOf(c, rec.uri)
-            val there = remote[k]
+            val cn = names[rec.uri] ?: rec.name
+            val k = key(cn)
+            var there = remote[cn]
+            if (there == null && cn != rec.name) {
+                there = remote[rec.name]?.takeIf { size > 0 && it.size == size }
+            }
             if (!inPlan.add(k)) {
                 Diag.log(
                     c, "sync",
@@ -578,8 +590,17 @@ object SyncStore {
         }
         // Книгу, удалённую у нас (метка ещё жива), обратно не забираем: на Диске
         // она лежит только до ближайшей уборки в «BookVoice — удалённое».
-        val gone = marks(c).map { it.key }.toHashSet()
-        val down = items.list.filter { key(it.name) !in localKeys && key(it.name) !in gone }
+        val marks = marks(c)
+        val seen = HashSet<String>()
+        val down = items.list.filter { f ->
+            if (!seen.add(f.name)) return@filter false
+            if (key(f.name) in localKeys) return@filter false
+            !marks.any { mk ->
+                (nameOf(mk.key) == key(f.name) || key(mk.name) == key(f.name) ||
+                    (mk.cn.isNotBlank() && key(mk.cn) == key(f.name))) &&
+                    (mk.sz == 0L || f.size == 0L || mk.sz == f.size)
+            }
+        }
         var downBytes = 0L
         down.forEach { downBytes += it.size }
         setDiskNew(c, down.size)
@@ -615,6 +636,9 @@ object SyncStore {
             val cloud = cloudFor(c)
                 ?: return PushResult(error = booksTrouble(c) ?: c.getString(R.string.sync_books_need_cloud))
             cloud.ensureBooks(c)?.let { return PushResult(error = it) }
+            // 09.12.2026: на Диск книга едет под понятным именем (автор и название),
+            // то самое, по которому planBooks сверялся с папкой.
+            val names = cloudNameMap(c)
             var done = 0
             var failed = 0
             for (rec in plan.up) {
@@ -624,7 +648,7 @@ object SyncStore {
                     Diag.log(c, "sync", "книга не читается с телефона, пропускаю: ${rec.name}")
                     continue
                 }
-                val err = cloud.uploadBook(c, rec.name, src.file)
+                val err = cloud.uploadBook(c, names[rec.uri] ?: rec.name, src.file)
                 src.temp?.delete()
                 if (err != null) {
                     failed++
@@ -632,7 +656,7 @@ object SyncStore {
                     continue
                 }
                 done++
-                Diag.log(c, "sync", "книга залита на Диск: ${rec.name}")
+                Diag.log(c, "sync", "книга залита на Диск: ${names[rec.uri] ?: rec.name}")
             }
             return PushResult(done, failed)
         } finally {
@@ -657,12 +681,20 @@ object SyncStore {
             ?: return 0 to (booksTrouble(c) ?: c.getString(R.string.sync_books_need_cloud))
         val items = cloud.listBooks(c)
         items.error?.let { return 0 to it }
-        val onDisk = items.list.associateBy { key(it.name) }
-        if (onDisk.isEmpty()) return 0 to null
+        val byName = HashMap<String, ArrayList<RemoteFile>>()
+        items.list.forEach { byName.getOrPut(key(it.name)) { ArrayList() }.add(it) }
+        if (byName.isEmpty()) return 0 to null
         var done = 0
         var dirReady = false
         for (m in list) {
-            val e = onDisk[m.key] ?: continue
+            // 09.12.2026: файл ищем по имени, под которым книга уехала на Диск
+            // (метка помнит и его, и прежнее имя файла); при старом ключе — по
+            // одному лишь имени, как раньше. Размер, если известен, обязателен.
+            val e = listOf(m.cn, m.name, nameOf(m.key))
+                .filter { it.isNotBlank() }
+                .flatMap { byName[key(it)] ?: emptyList() }
+                .firstOrNull { m.sz == 0L || it.size == 0L || m.sz == it.size }
+                ?: continue
             if (!dirReady) {
                 val err = cloud.ensureTrash(c)
                 if (err != null) return done to err
@@ -687,8 +719,17 @@ object SyncStore {
             val cloud = cloudFor(c)
                 ?: return 0 to (booksTrouble(c) ?: c.getString(R.string.sync_books_need_cloud))
             val dir = File(c.filesDir, "books").apply { mkdirs() }
+            // 09.12.2026: книга могла уехать на Диск под названием, а на этом
+            // телефоне лежать под служебным («download.fb2.zip»). Те же мегабайты
+            // вторым файлом заводим только если это правда другая книга.
+            val recs = BookStore.all(c)
+            val mineNames = recs.map { key(cloudBase(it)) }.toHashSet()
             var done = 0
             for (name in plan.down) {
+                if (key(name) in mineNames && recs.none { key(it.name) == key(name) }) {
+                    Diag.log(c, "sync", "книга «$name» у нас уже есть под другим именем — не качаю")
+                    continue
+                }
                 val dest = File(dir, name)
                 // Файл уже лежит (забрали раньше, а запись потерялась) — заводим
                 // запись и идём дальше: те же мегабайты второй раз не тянем.
@@ -757,21 +798,32 @@ object SyncStore {
     // бы книгу из-под читателя. Файл на Диске не стирается: он переезжает в
     // папку «BookVoice — удалённое».
 
-    /** Одна метка удаления: [key] — имя файла, по которому книги сопоставляются,
+    /** Одна метка удаления: [key] — ключ книги, по которому книги сопоставляются,
      *  [name] — как книга называлась (для лога и папки на Диске), [at] — когда
-     *  её удалили. */
-    private data class Mark(val key: String, val name: String, val at: Long)
+     *  её удалили. 09.12.2026: [sz] — размер файла в метке старого ключа (только
+     *  имя), [cn] — имя файла в облаке, под которым книга туда уехала: по нему
+     *  её ищем в папке при уборке в «удалённое». У старых меток обоих полей нет,
+     *  для них поведение прежнее. */
+    private data class Mark(
+        val key: String,
+        val name: String,
+        val at: Long,
+        val sz: Long = 0L,
+        val cn: String = "",
+    )
 
     /** Запомнить удаление книги. Зовёт полка в момент удаления (в том числе
      *  «Удалить всё из категории»). Метка ставится, только если синхронизация
      *  включена: без неё она никуда не поедет и только копилась бы в памяти. */
-    fun recordDelete(c: Context, name: String) {
+    fun recordDelete(c: Context, rec: BookRecord) {
         if (!enabled(c)) return
-        val k = key(name)
-        if (k.isBlank()) return
-        val marks = marks(c).filterNot { it.key == k } + Mark(k, name, System.currentTimeMillis())
+        val k = bookKey(c, rec)
+        if (key(rec.name).isBlank()) return
+        val cn = runCatching { cloudNameMap(c)[rec.uri] ?: rec.name }.getOrDefault(rec.name)
+        val marks = marks(c).filterNot { it.key == k } +
+            Mark(k, rec.name, System.currentTimeMillis(), sizeOf(c, rec.uri), cn)
         saveMarks(c, marks)
-        Diag.log(c, "sync", "книга удалена, метка для второго устройства: $name")
+        Diag.log(c, "sync", "книга удалена, метка для второго устройства: ${rec.name}")
     }
 
     /** Метки, которые мы помним. Лежат в настройках, а не только в файле: между
@@ -785,7 +837,10 @@ object SyncStore {
     private fun saveMarks(c: Context, list: List<Mark>) {
         val arr = JSONArray()
         list.sortedByDescending { it.at }.take(DEL_KEEP).forEach { m ->
-            arr.put(JSONObject().put("key", m.key).put("name", m.name).put("at", m.at))
+            val o = JSONObject().put("key", m.key).put("name", m.name).put("at", m.at)
+            if (m.sz > 0L) o.put("sz", m.sz)
+            if (m.cn.isNotBlank()) o.put("cn", m.cn)
+            arr.put(o)
         }
         prefs(c).edit().putString(KEY_DEL, arr.toString()).apply()
     }
@@ -797,7 +852,13 @@ object SyncStore {
             val o = arr.optJSONObject(i) ?: continue
             val k = o.optString("key")
             if (k.isBlank()) continue
-            out.add(Mark(k, o.optString("name").ifBlank { k }, o.optLong("at")))
+            out.add(Mark(
+                k,
+                o.optString("name").ifBlank { k },
+                o.optLong("at"),
+                o.optLong("sz"),
+                o.optString("cn"),
+            ))
         }
         return out
     }
@@ -825,9 +886,20 @@ object SyncStore {
     private fun applyMarks(c: Context, marks: List<Mark>): Set<String> {
         if (marks.isEmpty()) return emptySet()
         val byKey = marks.associateBy { it.key }
+        val recs = BookStore.all(c)
+        val nameCounts = HashMap<String, Int>()
+        recs.forEach { nameCounts.merge(key(it.name), 1) { a, b -> a + b } }
         val removed = HashSet<String>()
-        for (rec in BookStore.all(c)) {
-            val m = byKey[key(rec.name)] ?: continue
+        for (rec in recs) {
+            val nk = key(rec.name)
+            // 09.12.2026: совпадение по ключу «имя#размер»; старый ключ (просто
+            // имя) работает, как работал; метка другого размера принимается только
+            // когда имя на полке уникально — файл обновился, книга та же.
+            val m = byKey[bookKey(c, rec)]
+                ?: byKey[nk]
+                ?: if ((nameCounts[nk] ?: 0) == 1) marks.filter { nameOf(it.key) == nk }.maxByOrNull { it.at }
+                else null
+            if (m == null) continue
             if (maxOf(rec.lastOpenedAt, rec.addedAt) >= m.at) continue
             BookStore.remove(c, rec.uri)
             // Свой скачанный файл (каталог кладёт книги во внутреннюю папку)
@@ -842,7 +914,9 @@ object SyncStore {
             }
             BookCache.remove(c, Uri.parse(rec.uri))
             hideFromScan(c, rec.uri)
-            removed.add(key(rec.name))
+            // 09.12.2026: ключ метки, а не книги: по нему moveDeleted находит файл
+            // на Диске (в нём ещё и облачное имя).
+            removed.add(m.key)
             Diag.log(c, "sync", "книга убрана с полки по метке удаления: ${rec.name}")
         }
         return removed
@@ -854,8 +928,12 @@ object SyncStore {
         if (marks.isEmpty()) return books
         val byKey = marks.associateBy { it.key }
         return books.filter { b ->
-            val m = byKey[b.key] ?: return@filter true
-            b.at >= m.at
+            val m = byKey[b.key]
+                ?: marks.firstOrNull {
+                    nameOf(it.key) == nameOf(b.key) &&
+                        (it.sz == 0L || sizeOfKey(b.key) == 0L)
+                }
+            m == null || b.at >= m.at
         }
     }
 
@@ -980,9 +1058,80 @@ object SyncStore {
 
     private fun key(name: String): String = name.trim().lowercase(Locale.ROOT)
 
+    // ——— КЛЮЧ КНИГИ С РАЗМЕРОМ (09.12.2026, жалоба Сержа «на Диске две книги,
+    // а у меня куча») ———
+    //
+    // Половина книг, скачанных из каталога старыми версиями, лежит на диске под
+    // служебным именем флибусты — «download.fb2.zip» или «download.epub». По
+    // прежнему ключу (только имя) тридцать с лишним РАЗНЫХ книг сливались в
+    // одну: на Диск уезжал один файл, а место чтения одной книги перезаписывало
+    // места всех остальных. Теперь книга опознаётся по «имя#размер»: у разных
+    // файлов он разный даже при одинаковом имени, а у одного и того же файла на
+    // двух устройствах — одинаковый. Записи со старым ключом (без «#») читаются
+    // по-прежнему: если имя на полке уникально, старый ключ считается тем же
+    // самым книжным адресом, а если не уникально — старая запись игнорируется,
+    // гадать, чьё это место, нельзя.
+
+    private val SZ_KEY = Regex("^(.*)#(\\d+)$")
+
+    /** Ключ книги: имя файла и его размер. */
+    private fun bookKey(c: Context, rec: BookRecord): String =
+        key(rec.name) + "#" + sizeOf(c, rec.uri)
+
+    /** Имя файла из ключа — без хвоста с размером. */
+    private fun nameOf(k: String): String = SZ_KEY.matchEntire(k)?.groupValues?.get(1) ?: k
+
+    /** Размер из ключа; 0 — ключ старого образца или размер не узнать. */
+    private fun sizeOfKey(k: String): Long = SZ_KEY.matchEntire(k)?.groupValues?.get(2)?.toLongOrNull() ?: 0L
+
+    /** Имя книги в облачной папке: «Автор — Название.расширение» — по нему
+     *  человек на Диске видит книги, а не «download.fb2.zip». Берётся из тех же
+     *  метаданных, что показывает полка, поэтому на всех устройствах одинаково.
+     *  Название неизвестно (txt без описания) — остаётся имя файла: прежние
+     *  записи не разъезжаются. */
+    private fun cloudBase(rec: BookRecord): String {
+        val ext = rec.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val t = rec.displayTitle.trim().let {
+            if (ext.isNotEmpty() && it.lowercase(Locale.ROOT).endsWith(".$ext"))
+                it.dropLast(ext.length + 1).trim() else it
+        }
+        val a = rec.author?.trim().orEmpty()
+        if (t.isBlank() && a.isBlank()) return rec.name
+        val core = DownloadStore.safeName(if (a.isBlank()) t else "$a — $t")
+        return if (ext.isEmpty()) core else "$core.$ext"
+    }
+
+    /** Имена всех полочных книг в облаке: uri → имя файла. Разным книгам с
+     *  одинаковым названием добавляем размер — иначе они слиплись бы и на Диске. */
+    private fun cloudNameMap(c: Context): Map<String, String> {
+        val recs = BookStore.all(c)
+        val groups = LinkedHashMap<String, MutableList<BookRecord>>()
+        recs.forEach { groups.getOrPut(cloudBase(it)) { ArrayList() }.add(it) }
+        val out = HashMap<String, String>()
+        for ((base, group) in groups) {
+            if (group.size == 1) {
+                out[group[0].uri] = base
+                continue
+            }
+            val sizes = group.map { sizeOf(c, it.uri) }.distinct()
+            if (sizes.size == 1) {
+                // одно имя и один размер — это один и тот же файл, два адреса не нужны
+                group.forEach { out[it.uri] = base }
+                continue
+            }
+            val ext = base.substringAfterLast('.', "")
+            val stem = if (ext.isNotEmpty()) base.removeSuffix(".$ext") else base
+            group.forEach {
+                val s = sizeOf(c, it.uri)
+                out[it.uri] = if (ext.isEmpty()) "$stem ($s)" else "$stem ($s).$ext"
+            }
+        }
+        return out
+    }
+
     private fun collect(c: Context): List<SBook> = BookStore.all(c).map { rec ->
         SBook(
-            key = key(rec.name),
+            key = bookKey(c, rec),
             title = rec.title,
             author = rec.author,
             status = rec.status,
@@ -1033,7 +1182,12 @@ object SyncStore {
             out[r.key] = if (l == null) r
             else better(l, r).copy(bm = unionBm(l.bm, r.bm))
         }
-        return out.values.toList()
+        // 09.12.2026: старая запись «по одному имени» гасится, как только рядом
+        // появилась новая «имя#размер» того же файла: держать оба места одной
+        // книги нельзя, а старое ещё и путает чужие одноимённые книги.
+        val sized = out.keys.mapNotNull { SZ_KEY.matchEntire(it) }.map { it.groupValues[1] }.toHashSet()
+        if (sized.isEmpty()) return out.values.toList()
+        return out.filterKeys { k -> SZ_KEY.matchEntire(k) != null || nameOf(k) !in sized }.values.toList()
     }
 
     /** Применяем чужое поверх своего и считаем, что поехало в обе стороны.
@@ -1042,12 +1196,25 @@ object SyncStore {
      *  доедет, когда книга появится. */
     private fun apply(c: Context, merged: List<SBook>, remote: List<SBook>): Pair<Int, Int> {
         val remoteByKey = remote.associateBy { it.key }
-        val byName = BookStore.all(c).associateBy { key(it.name) }
+        val recs = BookStore.all(c)
+        val byKey = HashMap<String, BookRecord>()
+        val byName = HashMap<String, ArrayList<BookRecord>>()
+        recs.forEach { r ->
+            byKey[bookKey(c, r)] = r
+            byName.getOrPut(key(r.name)) { ArrayList() }.add(r)
+        }
         var got = 0
         var sent = 0
         for (m in merged) {
-            val rec = byName[m.key] ?: continue
+            // 09.12.2026: точное совпадение «имя#размер», а рядом запас для записей
+            // СТАРОГО образца (ключ — одно имя): если такое имя на полке одно, это
+            // та же книга, и её место принимаем; если их несколько — не угадываем,
+            // иначе чужое место прилетит не в ту книгу.
+            val rec = byKey[m.key]
+                ?: byName[nameOf(m.key)]?.singleOrNull()
+                ?: continue
             val r = remoteByKey[m.key]
+                ?: remoteByKey.values.singleOrNull { nameOf(it.key) == nameOf(m.key) }
             val ls = collectOne(c, rec)
             if (r == null) {
                 sent++
@@ -1073,7 +1240,7 @@ object SyncStore {
     }
 
     private fun collectOne(c: Context, rec: BookRecord) = SBook(
-        key = key(rec.name),
+        key = bookKey(c, rec),
         title = rec.title,
         author = rec.author,
         status = rec.status,
@@ -1356,7 +1523,10 @@ object SyncStore {
         if (del.isNotEmpty()) {
             put("del", JSONArray().apply {
                 del.forEach { m ->
-                    put(JSONObject().put("key", m.key).put("name", m.name).put("at", m.at))
+                    val o = JSONObject().put("key", m.key).put("name", m.name).put("at", m.at)
+                    if (m.sz > 0L) o.put("sz", m.sz)
+                    if (m.cn.isNotBlank()) o.put("cn", m.cn)
+                    put(o)
                 }
             })
         }

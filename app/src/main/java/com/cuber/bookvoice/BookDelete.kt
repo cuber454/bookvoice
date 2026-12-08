@@ -141,7 +141,7 @@ internal object BookDelete {
         // Синхронизация (msg6142): «здесь книги нет» само по себе между
         // устройствами не едет — оставляем метку удаления, по ней книга уйдёт с
         // полки второго устройства. Синхронизация выключена — метка не ставится.
-        SyncStore.recordDelete(context, rec.name)
+        SyncStore.recordDelete(context, rec)
         // msg3081+: разобранный кэш книги больше не нужен — книги на полке нет
         // (при withFiles = false файл остаётся, но запись тоже уходит).
         removed.forEach { runCatching { BookCache.remove(context, Uri.parse(it.uri)) } }
