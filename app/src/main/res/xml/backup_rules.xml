@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Правила системного бэкапа для Android 11 и старше (08.12.2026). Тот же смысл,
+  что у data_extraction_rules.xml: файл настроек «auth» (пароль OPDS, токен
+  Яндекс.Диска) в облачный бэкап не отдаём. На новых Android это поле
+  игнорируется, работает data_extraction_rules.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="auth.xml" />
+</full-backup-content>

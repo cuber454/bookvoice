@@ -75,8 +75,12 @@ object YandexDisk {
             .build()
     }
 
+    /** 08.12.2026 (просьба Сержа от 29.11): токен и служебные ключи входа живут
+     *  в ОТДЕЛЬНОМ файле «auth», исключённом из системного облачного бэкапа
+     *  (rules в манифесте). Значения из прежнего «reader» переносит [AuthStore]
+     *  на старте процесса. */
     private fun prefs(c: Context): SharedPreferences =
-        c.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        c.getSharedPreferences("auth", Context.MODE_PRIVATE)
 
     fun token(c: Context): String? = prefs(c).getString(KEY_TOKEN, null)
 

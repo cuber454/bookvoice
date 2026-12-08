@@ -42,6 +42,12 @@ class BookVoiceApp : Application() {
         // переносим здесь: это самое раннее место, где prefs ещё никто не читал, и
         // решение должно быть готово до первого «Читать» (см. [PrefsMigration]).
         PrefsMigration.migrate(this)
+        // 08.12.2026 (просьба Сержа от 29.11): пароли и токены переезжают из
+        // общего файла настроек «reader» в «auth», исключённый из системного
+        // облачного бэкапа. Делаем это на старте процесса, а не при первом
+        // входе в библиотеку: с обновлением секреты покидают «backup-able»
+        // файл сразу, даже если каталогом человек не пользовался неделями.
+        AuthStore.migrate(this)
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
