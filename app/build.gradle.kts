@@ -1398,8 +1398,16 @@ android {
         // установленная версия, иначе апдейт не встанет поверх. На GitHub-раннере
         // AGP ищет debug-keystore не в $HOME/.android, а где-то ещё, и молча
         // генерирует новый — поэтому на CI путь к ключу задаём явно через env.
-        // Локально env нет — остаётся стандартный ~/.android/debug.keystore.
+        // 08.12.2026 (инцидент с проверкой подписи в Updater): без env локально
+        // сборка МОЛЧА брала стандартный ~/.android/debug.keystore, пробы 325–326
+        // вышли подписаны им и не совпали с релизным ключом. Теперь, если env
+        // нет, ищем проект ключ рядом с репозиторием (инструменты пользователя):
+        // молча подписать чужим ключом сборка больше не может.
         val ciKs = System.getenv("BV_DEBUG_KEYSTORE")
+            ?: listOf(
+                File(rootDir.parentFile, "tools/bookvoice-signing.jks").path,
+                "D:/iiwork/tools/bookvoice-signing.jks",
+            ).firstOrNull { File(it).isFile }
         if (ciKs != null) {
             create("ciDebug") {
                 storeFile = file(ciKs)
@@ -1420,9 +1428,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            if (System.getenv("BV_DEBUG_KEYSTORE") != null) {
-                signingConfig = signingConfigs.getByName("ciDebug")
-            }
+            // 08.12.2026: конфиг теперь может существовать и без env (см. выше),
+            // поэтому решение берём из самого конфига, а не из переменной.
+            signingConfigs.findByName("ciDebug")?.let { signingConfig = it }
         }
         release {
             isMinifyEnabled = false
