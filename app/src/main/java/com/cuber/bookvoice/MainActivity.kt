@@ -3549,8 +3549,19 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         val bk = book ?: return
         val bms = loadBookmarks()
         val bmHeader = if (bms.isEmpty()) null else getString(R.string.bm_toc_entry, bms.size)
+        // 09.12.2026 (просьба Сержа «как в содержании бумажной книги, только
+        // проценты»): к названию главы добавляем её НАЧАЛО в процентах книги.
+        // Считаем по знакам текста: длины глав известны сразу после разбора,
+        // ничего мерить не надо. Первая строка всегда «0%» — это честно.
+        val lens = bk.chapters.map { ch -> ch.sentences.sumOf { it.text.length } }
+        val total = lens.sum()
+        var acc = 0
         val titles = bk.chapters.mapIndexed { i, ch ->
-            val title = ch.title?.takeIf { it.isNotBlank() } ?: "Глава ${i + 1}"
+            val title0 = ch.title?.takeIf { it.isNotBlank() } ?: "Глава ${i + 1}"
+            val title = if (total > 0)
+                getString(R.string.toc_pct, title0, acc * 100 / total)
+            else title0
+            acc += lens[i]
             // ЦИФРЫ В НАЧАЛЕ СТРОКИ НЕТ (16.10.2026, просьба Сержа). Прежде
             // строка была «7. Название главы», и диктор читал «семь, название…»
             // — то есть номер главы ДО её имени («первая глава один, второй
