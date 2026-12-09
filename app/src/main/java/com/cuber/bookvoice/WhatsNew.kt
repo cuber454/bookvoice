@@ -224,6 +224,16 @@ object WhatsNew {
             R.string.whats_new_258_4,
             R.string.whats_new_258_5,
         ),
+        // 0.9.1: выпуск 259 (09.12.2026) — обрывы чтения, голоса и образец,
+        // синхронизация «книга = имя+размер», строка места и оглавление с
+        // процентами, проверка подписи обновления, секреты вне копий.
+        259 to listOf(
+            R.string.whats_new_259_1,
+            R.string.whats_new_259_2,
+            R.string.whats_new_259_3,
+            R.string.whats_new_259_4,
+            R.string.whats_new_259_5,
+        ),
     )
 
     private fun prefs(c: Context): SharedPreferences =
