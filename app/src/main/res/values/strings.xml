@@ -1198,6 +1198,9 @@
          лежать в выбранной папке, а приложение их к себе не копирует, — но
          человеку это знать не обязательно, а остановка была лишней. -->
     <string name="folder_none">Папка не выбрана</string>
+    <string name="settings_picker_unavailable">Не удалось открыть системный выбор файла или папки.</string>
+    <string name="settings_folder_grant_error">Не удалось сохранить доступ к папке. Выбери эту или другую папку.</string>
+    <string name="settings_folder_read_only">Папка доступна только для чтения. Запись и удаление могут быть недоступны.</string>
     <string name="folder_hint">Книги из папки добавятся при следующем открытии библиотеки</string>
     <string name="folder_saved">Папка выбрана</string>
 

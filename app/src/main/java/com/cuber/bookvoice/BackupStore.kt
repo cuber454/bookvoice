@@ -27,6 +27,8 @@ object BackupStore {
     const val AUTO_OFF = "off"
 
     private const val FILE_PREFIX = "BookVoice"
+    private val generatedBackupName =
+        Regex("""BookVoice_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}(?: \(\d+\))?\.bvbak(?: \(\d+\))?(?:\.json)?""")
 
     /** Частота → миллисекунды периода. */
     fun autoPeriodMs(mode: String): Long? = when (mode) {
@@ -154,6 +156,7 @@ object BackupStore {
     /** Применяет выбранные блоки. Настройки перезаписываются; книги/закладки/
      *  цитаты сливаются (MERGE): у тех же файлов прогресс обновляется, лишнее
      *  не стирается. Возвращает счётчики для голосового отчёта. */
+    @Synchronized
     fun restore(context: Context, bytes: ByteArray,
                 includeSettings: Boolean, includeBooks: Boolean): RestoreResult? = runCatching {
         val o = JSONObject(String(bytes, Charsets.UTF_8))
@@ -279,11 +282,27 @@ object BackupStore {
     fun dirUri(context: Context): Uri? =
         prefs(context).getString(KEY_DIR, null)?.let { Uri.parse(it) }
 
+    private fun createInFolder(context: Context, tree: Uri, name: String): Uri? {
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        return DocumentsContract.createDocument(context.contentResolver, parent, "application/json", name)
+    }
+
+    internal fun probeFolder(context: Context, tree: Uri): Boolean = runCatching {
+        val probe = createInFolder(context, tree, "BookVoice_probe_${System.nanoTime()}")
+            ?: return@runCatching false
+        try {
+            context.contentResolver.openOutputStream(probe)?.use { true } ?: false
+        } finally {
+            deleteDoc(context, probe)
+        }
+    }.getOrDefault(false)
+
     /** Создаёт в выбранной папке файл копии и возвращает его content-uri
      *  (им можно шериться). null — папка не выбрана или запись не удалась.
      *  Сначала — штатный SAF через provider папки. Если он не умеет
      *  createDocument (MixPlorer и др., msg1170/1172) — пишем реальным путём
      *  через «Доступ ко всем файлам» (AllFiles), как сам проводник. */
+    @Synchronized
     fun writeAutoFile(context: Context, bytes: ByteArray): Uri? {
         val tree = dirUri(context) ?: return null
         val name = filename(System.currentTimeMillis())
@@ -293,20 +312,27 @@ object BackupStore {
             // запись в выбранную папку (отозвано, provider отказал), он кидает
             // SecurityException/IllegalArgumentException — автобэкап не должен
             // из-за этого ронять приложение.
-            val doc = DocumentsContract.createDocument(
-                context.contentResolver, tree, "application/json", name
-            ) ?: return@runCatching null
-            context.contentResolver.openOutputStream(doc)?.use { it.write(bytes) }
-            pruneOld(context, keep = 3)
-            doc
+            val doc = createInFolder(context, tree, name) ?: return@runCatching null
+            var written = false
+            try {
+                val out = context.contentResolver.openOutputStream(doc) ?: return@runCatching null
+                out.use { it.write(bytes) }
+                written = true
+                doc
+            } finally {
+                if (!written) deleteDoc(context, doc)
+            }
         }.getOrNull()
-        if (saf != null) return saf
+        if (saf != null) {
+            pruneOld(context, tree, saf, keep = 3)
+            return saf
+        }
         // 2) Реальный путь (All-files): MixPlorer и т.п. не умеют createDocument,
         //    но выбранная папка лежит на диске — пишем File, как сам проводник.
         return runCatching {
             val f = AllFiles.writeViaRealPath(context, tree, name, bytes)
                 ?: return@runCatching null
-            pruneReal(context, keep = 3)
+            pruneReal(f, keep = 3)
             Uri.fromFile(f)
         }.getOrNull()
     }
@@ -317,25 +343,22 @@ object BackupStore {
         return "${FILE_PREFIX}_${fmt.format(java.util.Date(ts))}.bvbak"
     }
 
-    /** Оставляет последние [keep] файлов BookVoice_* в папке, остальные удаляет. */
-    private fun pruneOld(context: Context, keep: Int) {
-        val tree = dirUri(context) ?: return
+    /** Оставляет свежую копию и последние файлы автокопий из той же папки. */
+    private fun pruneOld(context: Context, tree: Uri, saved: Uri, keep: Int) {
         val list = listFiles(context, tree) ?: return
-        if (list.size <= keep) return
-        list.sortedByDescending { it.lastModified }
-            .drop(keep)
+        list.filter { it.uri != saved }.sortedByDescending { it.lastModified }
+            .drop(keep - 1)
             .forEach { deleteDoc(context, it.uri) }
     }
 
     /** Подчистка старых копий реальным путём — для папок, где SAF не умеет даже
      *  список/удаление (MixPlorer и т.п.); зовётся после записи реальным путём. */
-    private fun pruneReal(context: Context, keep: Int) {
-        val tree = dirUri(context) ?: return
-        val dir = AllFiles.resolveDir(tree) ?: return
-        val files = dir.listFiles { f -> f.isFile && f.name.startsWith(FILE_PREFIX) } ?: return
-        if (files.size <= keep) return
+    private fun pruneReal(saved: File, keep: Int) {
+        val files = saved.parentFile?.listFiles { f ->
+            f != saved && f.isFile && generatedBackupName.matches(f.name)
+        } ?: return
         files.sortedByDescending { it.lastModified() }
-            .drop(keep)
+            .drop(keep - 1)
             .forEach { it.delete() }
     }
 
@@ -353,13 +376,14 @@ object BackupStore {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
             ),
             null, null, null,
         )?.use { c ->
             while (c.moveToNext()) {
                 val id = c.getString(0) ?: continue
                 val name = c.getString(1) ?: ""
-                if (!name.startsWith(FILE_PREFIX)) continue
+                if (!generatedBackupName.matches(name) || c.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR) continue
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
                 out.add(DocEntry(docUri, name, c.getLong(2)))
             }
