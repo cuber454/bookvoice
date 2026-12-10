@@ -112,13 +112,17 @@ class SleepTimerWindowActivity : RowsActivity() {
                 "окно таймера: «ставить каждый раз» ${if (on) "включено" else "выключено"}",
             )
             if (on && ReaderEngine.sleepMode == ReaderEngine.SLEEP_OFF) {
-                // Время ещё не выбирали — ставим пятнадцать минут и говорим об
-                // этом: иначе галочка включена, а таймера нет вовсе.
-                val m = SleepTimerPrefs.lastMinutes(this).takeIf { it > 0 } ?: AUTO_FIRST_MINUTES
-                ReaderEngine.setSleepTimerMinutes(m)
+                val duration = if (SleepTimerPrefs.lastChapter(this)) {
+                    ReaderEngine.setSleepTimerChapterEnd()
+                    getString(R.string.sleep_chapter)
+                } else {
+                    val m = SleepTimerPrefs.lastMinutes(this).takeIf { it > 0 } ?: AUTO_FIRST_MINUTES
+                    ReaderEngine.setSleepTimerMinutes(m)
+                    getString(R.string.sleep_min, m)
+                }
                 Toast.makeText(
                     this,
-                    getString(R.string.sleep_always_on, getString(R.string.sleep_min, m)),
+                    getString(R.string.sleep_always_on, duration),
                     Toast.LENGTH_LONG,
                 ).show()
             } else if (!on) {

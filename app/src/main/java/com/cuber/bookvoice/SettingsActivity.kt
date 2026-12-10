@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
@@ -30,7 +31,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
 import androidx.core.view.ViewCompat
+import androidx.core.view.doOnLayout
 import com.cuber.bookvoice.databinding.ActivitySettingsBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
@@ -54,13 +57,17 @@ private enum class Group(@param:StringRes val titleRes: Int, @param:StringRes va
     EXPERIMENTAL(R.string.settings_group_experiment, R.string.settings_group_experiment_hint),
 }
 
+private enum class Subsection(val parent: Group) {
+    CONTROLS(Group.START), BACKUP(Group.LIBRARY), SYNC(Group.LIBRARY), SHOW(Group.READER),
+}
+
 /**
  * Экран «Настройки» (0.3.17) — с msg1676+ страница живёт В СВОЁМ окне-секции
  * (редизайн: Настройки открываются окном ПОВЕРХ полки, как книга). Ридер и
  * библиотека читают общие prefs "reader" при старте/возобновлении, поэтому
  * изменения применяются при следующем входе в книгу.
  */
-class SettingsActivity(private val act: SectionActivity) {
+class SettingsActivity(private val act: SettingsWindowActivity) {
 
     // Страница живёт В СВОЁМ окне-секции SectionActivity (редизайн msg1676+): у
     // страницы нет своего Activity — все службы (контекст, prefs, пикеры,
@@ -76,7 +83,9 @@ class SettingsActivity(private val act: SectionActivity) {
     private fun getString(resId: Int, vararg formatArgs: Any): String =
         act.getString(resId, *formatArgs)
 
-    private fun runOnUiThread(block: () -> Unit) = act.runOnUiThread(block)
+    private fun runOnUiThread(block: () -> Unit) = act.runOnUiThread {
+        if (!act.isFinishing && !act.isDestroyed) block()
+    }
     private fun startActivity(intent: Intent) = act.startActivity(intent)
     private fun checkSelfPermission(permission: String): Int = act.checkSelfPermission(permission)
 
@@ -91,6 +100,9 @@ class SettingsActivity(private val act: SectionActivity) {
     private var jumpBackRow: Button? = null  // msg5234: прыжок — число назад
     private var folderRow: Button? = null
     private var scanFoldersRow: Button? = null
+    private var allFilesRow: Button? = null
+    private var bgRow: Button? = null
+    private var dictRootRow: Button? = null
     private var dlFormatRow: Button? = null
     // Строки-резюме назначенных жестов (#77).
     private var gestureRightRow: Button? = null
@@ -134,6 +146,7 @@ class SettingsActivity(private val act: SectionActivity) {
     // чтение» и «что прокрутка делает с местом и голосом» в тот же вечер стали
     // тремя галочками и одной галочкой: окна у них больше нет.
     private var jumpPlayRow: Button? = null
+    private val jumpPlayBoxes = ArrayList<SwitchCompat>()
     // 29.10.2026: строки «Пауза между фразами» здесь больше нет — она переехала
     // в набор «Голос» (только для способа «файлами», см. VoicePicker.pauseRow).
     // 06.10.2026: строки-значения раздела «Экспериментальные настройки». Держим
@@ -200,6 +213,8 @@ class SettingsActivity(private val act: SectionActivity) {
     private var syncGroupRow: Button? = null
     private var booksBox: SwitchCompat? = null
     private var booksRow: Button? = null
+    private var booksPlanRequest = 0
+    private var updatingBooksBox = false
     // #57: галочка «Бесшовная передача» — при альтернативном способе озвучки
     // становится недоступной (она в этом режиме не работает).
     // #70 (msg5503/5511): движок, язык и голос — три строки-значения вместо одной
@@ -231,23 +246,7 @@ class SettingsActivity(private val act: SectionActivity) {
     // Открытый раздел (null = экран списка групп).
     private var group: Group? = null
 
-    // msg2527: открыт подраздел внутри раздела (навигация: корень → раздел →
-    // подраздел). Пока true, «назад» ведёт в список «Управления», а не в корень.
-    // msg5685/5699: подраздел теперь один — «Кнопки и жесты»; прежний «Настройки
-    // кнопок гарнитуры» убран, его две строки переехали внутрь нового.
-    private var controlsSubOpen = false
-
-    // 0.4.86 (msg7020): подразделы «Резервные копии» и «Синхронизация» внутри
-    // раздела «Библиотека». «Назад» из них возвращает в «Библиотеку» и ставит
-    // фокус на ту строку, из которой вошли.
-    private var backupSubOpen = false
-    private var syncSubOpen = false
-    // 0.4.86 (msg7026): подраздел «Что показывать в книге» внутри «Экрана книги».
-    private var showSubOpen = false
-
-    // Фокус на контент уже поставлен после первого показа (вход по нижней полосе
-    // или из читалки). Дальше возвраты из пикеров фокус не трогают (msg1652).
-    private var contentFocusedOnce = false
+    private var subsection: Subsection? = null
 
     /** Был ли включён опытный режим, когда строился нынешний список корня.
      *  null — список ещё не строился. Нужно, чтобы при возврате из окна
@@ -274,9 +273,7 @@ class SettingsActivity(private val act: SectionActivity) {
 
     /** Смена папки с книгами — SAF-дерево выбирает хост (у страницы нет своего
      *  Activity): зовём act.openTreePicker. */
-    private fun openFolderPicker() {
-        act.openTreePicker { uri -> if (uri != null) onFolderPicked(uri) }
-    }
+    private fun openFolderPicker() = act.pick(SettingsPicker.BOOK_FOLDER)
 
     // ——— Дополнительные папки для сканирования (20.11.2026, просьба Сержа) ———
 
@@ -304,28 +301,29 @@ class SettingsActivity(private val act: SectionActivity) {
             AllFiles.ask(act, getString(R.string.scan_folders_need_access))
             return
         }
-        act.openTreePicker { uri ->
-            if (uri == null) return@openTreePicker
-            val dir = runCatching { AllFiles.resolveDir(uri) }.getOrNull()
-            if (dir == null) {
-                toast(getString(R.string.scan_folders_not_disk))
-                return@openTreePicker
-            }
-            val path = runCatching { dir.canonicalPath }.getOrNull() ?: dir.path
-            val main = runCatching {
-                BookDelete.treeResolver(act)?.dir?.let { File(it.path).canonicalPath }
-            }.getOrNull()
-            if (path == main) {
-                toast(getString(R.string.scan_folders_is_main))
-                return@openTreePicker
-            }
-            if (!ScanFolders.add(act, path)) {
-                toast(getString(R.string.scan_folders_dup))
-            } else {
-                toast(getString(R.string.scan_folders_added, ScanFolders.name(path)))
-            }
-            refreshRows()
+        act.pick(SettingsPicker.SCAN_FOLDER)
+    }
+
+    private fun onScanFolderPicked(uri: Uri) {
+        val dir = runCatching { AllFiles.resolveDir(uri) }.getOrNull()
+        if (dir == null) {
+            toast(getString(R.string.scan_folders_not_disk))
+            return
         }
+        val path = runCatching { dir.canonicalPath }.getOrNull() ?: dir.path
+        val main = runCatching {
+            BookDelete.treeResolver(act)?.dir?.let { File(it.path).canonicalPath }
+        }.getOrNull()
+        if (path == main) {
+            toast(getString(R.string.scan_folders_is_main))
+            return
+        }
+        if (!ScanFolders.add(act, path)) {
+            toast(getString(R.string.scan_folders_dup))
+        } else {
+            toast(getString(R.string.scan_folders_added, ScanFolders.name(path)))
+        }
+        refreshRows()
     }
 
     private fun confirmRemoveScanFolder(path: String) {
@@ -341,45 +339,31 @@ class SettingsActivity(private val act: SectionActivity) {
             .show()
     }
 
-    // Резервная копия (#100): папка для автокопий и системный выбор файла копии.
-    private fun openBackupDirPicker() {
-        act.openTreePicker { uri -> if (uri != null) onBackupDirPicked(uri) }
-    }
-    private fun openBackupFilePicker() {
-        act.openDocPicker(arrayOf("*/*")) { uri -> if (uri != null) onBackupFilePicked(uri) }
-    }
-
-    /** Разрешение «Телефон» (#98): READ_PHONE_STATE, чтобы узнавать о конце
-     *  настоящего звонка. Просим только при выборе «Продолжить чтение». Результат
-     *  разбирает колбэк act.requestPermission. */
-    /** Откат, выбранный вместе с «Продолжить», пока ждём разрешение «Телефон»
-     *  (30.09.2026): список строки «После звонка» — один, и без этого память о
-     *  выборе терялась бы на время системного запроса. */
-    private var pendingCallRewind: String? = null
-
-    private fun requestPhonePerm() {
-        act.requestPermission(Manifest.permission.READ_PHONE_STATE) { granted ->
-            if (granted) {
-                val e = prefs.edit().putString(
-                    MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_CONTINUE,
-                )
-                pendingCallRewind?.let { e.putString(MainActivity.KEY_AFTER_CALL_REWIND, it) }
-                e.apply()
-                pendingCallRewind = null
-                toast(getString(R.string.after_call_continue))
-            } else {
-                pendingCallRewind = null
-                toast(getString(R.string.after_call_perm_denied))
-            }
-            rebuildCurrentGroup()
+    internal fun onPickerResult(picker: SettingsPicker, uri: Uri) {
+        when (picker) {
+            SettingsPicker.BOOK_FOLDER -> onFolderPicked(uri)
+            SettingsPicker.SCAN_FOLDER -> onScanFolderPicked(uri)
+            SettingsPicker.BACKUP_FOLDER -> onBackupDirPicked(uri)
+            SettingsPicker.SYNC_FOLDER -> onSyncDirPicked(uri)
+            SettingsPicker.BACKUP_FILE -> onBackupFilePicked(uri)
+            SettingsPicker.SYNC_FILE -> importSyncFile(uri)
         }
     }
 
-    /** Построить страницу настроек в контейнере [container] хоста. Зовётся один
-     *  раз при первом показе вкладки; открытый раздел живёт в странице всё время
-     *  (переживает переключения). [intent] — интент, с которым запущен хост
-     *  (страница его не использует). */
-    fun build(container: ViewGroup, intent: Intent?) {
+    internal fun onCallPermissionResult(granted: Boolean, rewind: String) {
+        if (granted) {
+            prefs.edit {
+                putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_CONTINUE)
+                putString(MainActivity.KEY_AFTER_CALL_REWIND, rewind)
+            }
+            toast(getString(R.string.after_call_continue))
+        } else {
+            toast(getString(R.string.after_call_perm_denied))
+        }
+        refreshRows()
+    }
+
+    fun build(container: ViewGroup) {
         binding = ActivitySettingsBinding.inflate(act.layoutInflater)
         container.addView(binding.root, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -395,17 +379,8 @@ class SettingsActivity(private val act: SectionActivity) {
         buildContent()
     }
 
-    /** Страница показана. [byTab]=true — первый показ окна (свежий вход из меню
-     *  «⋮» полки или из читалки): фокус встаёт на ЗАГОЛОВОК окна
-     *  ([binding.tvTitle]) — TalkBack читает название экрана, и сразу ясно, куда
-     *  зашёл (msg1666). Курсор никуда дальше не тащим и отдельных фраз не шлём:
-     *  сам факт фокуса на заголовке и есть подтверждение. Заголовок — стабильный
-     *  TextView вверху, не в списке: в отличие от «первой настройки» (msg1652)
-     *  перенос держится. Возвраты из пикеров (byTab=false, окно уже показывалось)
-     *  фокус не трогают — экран и позицию ведут сами пикеры (msg1465). */
-    fun resume(byTab: Boolean) {
-        val firstShow = !contentFocusedOnce
-        contentFocusedOnce = true
+    /** Обновляем значения после возвращения из другого окна, сохраняя фокус. */
+    fun resume() {
         // Экспериментальный режим включают в другом окне (семь нажатий в
         // «О программе»), а нынешний список построен по прежнему состоянию —
         // тогда раздела «Экспериментальные настройки» в нём нет: Серж 06.10.2026
@@ -414,21 +389,18 @@ class SettingsActivity(private val act: SectionActivity) {
         val expertNow = ExpertPrefs.isOn(act)
         if (group == null && expertListed != null && expertListed != expertNow) {
             Diag.log(act, "ui", "экспериментальные настройки: состояние изменилось — перестраиваю список")
-            showMenu()
+            showMenu(noFocus = true)
         }
         // Возврат из браузера после входа в Яндекс (msg6114): строка «Яндекс.Диск»
         // обязана показать новое состояние сразу, а не после перезахода в раздел.
-        if (group == Group.LIBRARY) refreshRows()
-        // 27.09.2026: возврат из окна словаря произношения — строку «Словарь
-        // произношения» надо переписать: состояние меняется там, а строка живёт
-        // здесь (жалоба Сержа: галочка стоит, а строка говорит «выключен»).
-        voicePicker?.refresh()
-        if (byTab || firstShow) {
-            // 28.09.2026, по документации Android: имя экрана даёт имя панели —
-            // его ставит setTitle (см. SectionActivity), и диктор объявляет его
-            // сам, когда панель появляется. Свой перенос фокуса на заголовок убран:
-            // где встать в новом окне, решает служба доступности. build контент не
-            // дёргает (noFocus), конкурирующего переноса нет.
+        when (group) {
+            null -> {
+                bgRow?.text = valueLine(getString(R.string.sleep_title), bgHint())
+                dictRootRow?.text = valueLine(getString(R.string.dict_title), dictRootHint())
+            }
+            Group.LIBRARY, Group.READING -> refreshRows()
+            Group.VOICE -> voicePicker?.refresh()
+            else -> Unit
         }
     }
 
@@ -447,15 +419,13 @@ class SettingsActivity(private val act: SectionActivity) {
         // 0.4.86 (msg7020): такие же подразделы «Резервные копии» и «Синхронизация»
         // внутри «Библиотеки» — «назад» из них возвращает в «Библиотеку».
         Diag.log(act, "nav", "Настройки: «назад», " + when {
-            controlsSubOpen -> "в подразделе «Кнопки и жесты» (Управление)"
-            backupSubOpen -> "в подразделе «Резервные копии» (Библиотека)"
-            syncSubOpen -> "в подразделе «Синхронизация» (Библиотека)"
-            showSubOpen -> "в подразделе «Что показывать в книге» (Экран книги)"
+            subsection != null -> "в подразделе ${subsection?.name}"
             group == null -> "В КОРНЕ (список разделов)"
             else -> "в разделе ${group!!.name}"
         })
-        if (controlsSubOpen) {
-            controlsSubOpen = false
+        val fromSubsection = subsection
+        subsection = null
+        if (fromSubsection == Subsection.CONTROLS) {
             // msg2527: вернуться из подраздела в список «Управления». Перестроить
             // раздел и поставить фокус на строку «Кнопки и жесты»
             // (как focusGroupButton после «назад» из раздела — msg1468). openGroup
@@ -466,25 +436,21 @@ class SettingsActivity(private val act: SectionActivity) {
             refreshRows()
             scrollTop()
             controlsGroupRow?.let { TabNav.refocusAfterRebuild(binding.content, it) }
-        } else if (backupSubOpen || syncSubOpen) {
+        } else if (fromSubsection == Subsection.BACKUP || fromSubsection == Subsection.SYNC) {
             // 0.4.86 (msg7020): из подраздела — назад в «Библиотеку», фокусом на
             // ту строку, из которой вошли. openGroup здесь не зовём: он объявил бы
             // заголовок «Библиотека» ещё раз.
-            val wasBackup = backupSubOpen
-            backupSubOpen = false
-            syncSubOpen = false
             forgetSubRows()
             screenTitle(getString(Group.LIBRARY.titleRes))
             content().removeAllViews()
             buildLibraryGroup()
             refreshRows()
             scrollTop()
-            val row = if (wasBackup) backupGroupRow else syncGroupRow
+            val row = if (fromSubsection == Subsection.BACKUP) backupGroupRow else syncGroupRow
             row?.let { TabNav.refocusAfterRebuild(binding.content, it) }
-        } else if (showSubOpen) {
+        } else if (fromSubsection == Subsection.SHOW) {
             // 0.4.86 (msg7026): назад из «Что показывать» — в «Экран книги»,
             // фокусом на строку подраздела.
-            showSubOpen = false
             forgetSubRows()
             screenTitle(getString(Group.READER.titleRes))
             content().removeAllViews()
@@ -493,9 +459,7 @@ class SettingsActivity(private val act: SectionActivity) {
             scrollTop()
             showGroupRow?.let { TabNav.refocusAfterRebuild(binding.content, it) }
         } else if (group != null) {
-            val from = group
-            group = null
-            showMenu(from)
+            showMenu(group)
         } else {
             act.rootBack()
         }
@@ -547,6 +511,11 @@ class SettingsActivity(private val act: SectionActivity) {
      *  null — обычный вход. [noFocus] — контент строится без переноса фокуса
      *  (первый показ: фокус ставит resume(), msg1652). */
     private fun showMenu(focusGroup: Group? = null, noFocus: Boolean = false) {
+        group = null
+        subsection = null
+        shutdownSample()
+        voicePicker = null
+        forgetSubRows()
         screenTitle(getString(R.string.settings_title))
         content().removeAllViews()
         // Разделы идут по порядку Group.values(), а скрытый «Экспериментальные
@@ -564,7 +533,7 @@ class SettingsActivity(private val act: SectionActivity) {
         // дверей несколько (автозапуск, фоновая активность, ограничение у
         // движка речи) — открываем окно «Не засыпать»: там состояние и все
         // дороги. Подсказкой остаётся тот же статус: он виден, не заходя.
-        addMenuRow(getString(R.string.sleep_title), bgHint()) {
+        bgRow = addMenuRow(getString(R.string.sleep_title), bgHint()) {
             startActivity(Intent(act, SleepWindowActivity::class.java))
         }
         // 29.10.2026 (просьба Сержа: «не устраивает долгая дорога» до замены).
@@ -573,7 +542,7 @@ class SettingsActivity(private val act: SectionActivity) {
         // неверно прочитанного слова человек хочет избавиться сразу. Строка в
         // «Голосе» осталась на месте (там её ищут, когда правят звук), это не
         // вторая настройка, а вторая дверь — как у панели «Голос» из книги.
-        addMenuRow(getString(R.string.dict_title), dictRootHint()) {
+        dictRootRow = addMenuRow(getString(R.string.dict_title), dictRootHint()) {
             act.startActivity(Intent(act, DictActivity::class.java))
         }
         // msg3921: группа обсуждения — отдельной строкой корня, в один шаг от
@@ -873,15 +842,12 @@ class SettingsActivity(private val act: SectionActivity) {
      *  (лог 0.4.7: «перенос на Озвучивать …» → «ИТОГ: tvTitle|Чтение»). Перенос
      *  на первый пункт убран; заголовок объявляем голосом — как сводку ленты в
      *  каталоге (announceFeed, msg1573). Фокус не тащим: он и так на заголовке. */
-    private fun openGroup(g: Group) {
+    private fun openGroup(g: Group, announce: Boolean = true) {
         // Свежий вход в раздел всегда показывает его список, а не подраздел
         // (msg2527): состояние подраздела живёт только между openControlsSub()
         // и возвратом «назад» внутри «Управления». 0.4.86 (msg7020): то же для
         // подразделов «Резервные копии» и «Синхронизация».
-        controlsSubOpen = false
-        backupSubOpen = false
-        syncSubOpen = false
-        showSubOpen = false
+        subsection = null
         forgetSubRows()
         group = g
         // Имя панели — имя раздела: диктор объявляет его, когда панель меняется
@@ -901,7 +867,7 @@ class SettingsActivity(private val act: SectionActivity) {
         }
         refreshRows()
         scrollTop()
-        binding.tvTitle.announceForAccessibility(getString(g.titleRes))
+        if (announce) binding.tvTitle.announceForAccessibility(getString(g.titleRes))
     }
 
     private fun buildVoiceGroup() {
@@ -970,7 +936,7 @@ class SettingsActivity(private val act: SectionActivity) {
             ReaderEngine.restartAfterSwitch()
         }
 
-        override fun playerOrNull(): SpeechPlayer? = MainActivity.active?.player
+        override fun playerOrNull(): SpeechPlayer? = settingsPlayer()
 
         /** Книги тут нет: «Читать/Пауза» и «Запомнить для этой книги» — не про
          *  это окно. Живую книгу настраивают в панели читалки, там же и галочка. */
@@ -1000,9 +966,7 @@ class SettingsActivity(private val act: SectionActivity) {
             // поэтому его язык пишем всегда; [lang] из набора — тот же код.
             e.putString(MainActivity.KEY_VOICE_LANG, lang ?: VoicePick.codeOf(v))
             e.apply()
-            if (MainActivity.active?.player?.isReady == true) {
-                MainActivity.active?.player?.selectVoice(v.name)
-            }
+            settingsPlayer()?.selectVoice(v.name)
             // Проба голоса на текущей фразе книги — только в окне читалки
             // (19.10.2026); здесь звучит образец фразы, см. VoicePicker.playSample.
             //
@@ -1109,27 +1073,15 @@ class SettingsActivity(private val act: SectionActivity) {
         // Переходы (тап, оглавление, закладка, поиск, кнопки) — один выбор вместо
         // пяти галочек (30.09.2026).
         jumpPlayRow = addValueButton { pickJumpPlay() }
-        if (jumpPlayDetail()) {
-            // «Настроить по отдельности»: те же пять галочек, что были до
-            // 30.09.2026, с прежними значениями по умолчанию. Резюме строки
-            // обновляем на месте, чтобы человек слышал, что у него получилось.
-            addCheck(R.string.tap_to_play_title, MainActivity.KEY_TAP_TO_PLAY, true) {
-                refreshJumpPlayRow()
-            }
-            addCheck(R.string.toc_play_title, MainActivity.KEY_TOC_PLAY, true) {
-                refreshJumpPlayRow()
-            }
-            addCheck(R.string.bm_play_title, MainActivity.KEY_BM_PLAY, true) {
-                refreshJumpPlayRow()
-            }
-            addCheck(R.string.search_play_title, MainActivity.KEY_SEARCH_PLAY, true) {
-                refreshJumpPlayRow()
-            }
-            // 0.4.74: то же правило для шагов по книге кнопками и свайпами.
-            addCheck(R.string.nav_play_title, MainActivity.KEY_NAV_PLAY, true) {
-                refreshJumpPlayRow()
-            }
+        jumpPlayBoxes.clear()
+        val jumpTitles = listOf(
+            R.string.tap_to_play_title, R.string.toc_play_title, R.string.bm_play_title,
+            R.string.search_play_title, R.string.nav_play_title,
+        )
+        for ((key, title) in jumpPlayKeys.zip(jumpTitles)) {
+            jumpPlayBoxes.add(addCheck(title, key, true) { refreshJumpPlayRow() })
         }
+        refreshJumpPlayDetails()
 
         // 30.09.2026 (Серж: «„Звук и стыки“ — дурацкая формулировка, вообще
         // убирай»): заголовок убран, строки про звук идут сразу за строками
@@ -1260,6 +1212,15 @@ class SettingsActivity(private val act: SectionActivity) {
         jumpPlayRow?.text = valueLine(getString(R.string.jump_play_title), jumpPlayLabel())
     }
 
+    private fun refreshJumpPlayDetails() {
+        val visibility = if (jumpPlayDetail()) View.VISIBLE else View.GONE
+        jumpPlayBoxes.forEachIndexed { index, box ->
+            box.isChecked = prefs.getBoolean(jumpPlayKeys[index], true)
+            box.visibility = visibility
+        }
+        refreshJumpPlayRow()
+    }
+
     /** Окно выбора: три готовых набора и «настроить по отдельности». */
     private fun pickJumpPlay() {
         val items = arrayOf(
@@ -1270,9 +1231,7 @@ class SettingsActivity(private val act: SectionActivity) {
         )
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.jump_play_dialog)
-            // Ничего не отмечено нарочно: наборы — это не «одно из», а выбор
-            // действия, и подсвечивать нечего, если стоит свой набор.
-            .setSingleChoiceItems(items, -1) { d, which ->
+            .setSingleChoiceItems(items, if (jumpPlayDetail()) 3 else jumpPlayPreset()) { d, which ->
                 val e = prefs.edit()
                 when (which) {
                     0 -> {
@@ -1296,7 +1255,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 e.apply()
                 Diag.log(act, "reading", "«Чтение»: читать сразу после перехода — ${jumpPlayLabel()}")
                 d.dismiss()
-                rebuildCurrentGroup()
+                refreshJumpPlayDetails()
             }
             .setNegativeButton(R.string.toc_close, null)
             .show()
@@ -1599,14 +1558,31 @@ class SettingsActivity(private val act: SectionActivity) {
             .show()
     }
 
-    /** Имя открытого раздела (null — корень). Окно берёт его перед пересозданием
-     *  (msg5730, смена размера текста), чтобы вернуть человека в тот же раздел. */
-    fun groupName(): String? = group?.name
+    internal fun saveNavigation(state: Bundle) {
+        state.putString("settings_group", group?.name)
+        state.putString("settings_subsection", subsection?.name)
+        state.putInt("settings_scroll", binding.scroll.scrollY)
+    }
 
-    /** Вернуть открытый раздел после пересоздания окна. Незнакомое имя — корень. */
-    fun restoreGroup(name: String?) {
-        val g = Group.values().firstOrNull { it.name == name } ?: return
-        openGroup(g)
+    internal fun restoreNavigation(state: Bundle) {
+        val name = state.getString("settings_group")
+        val g = Group.entries.firstOrNull { it.name == name }
+        if (g == Group.EXPERIMENTAL && !ExpertPrefs.isOn(act)) return
+        if (g != null) openGroup(g, announce = false)
+        val sub = state.getString("settings_subsection")
+        val savedSubsection = Subsection.entries.firstOrNull { it.name == sub && it.parent == g }
+        when (savedSubsection) {
+            Subsection.CONTROLS -> openControlsSub()
+            Subsection.BACKUP -> openBackupSub()
+            Subsection.SYNC -> openSyncSub()
+            Subsection.SHOW -> openShowSub()
+            null -> Unit
+        }
+        binding.scroll.doOnLayout {
+            if (group == g && subsection == savedSubsection) {
+                binding.scroll.scrollTo(0, state.getInt("settings_scroll"))
+            }
+        }
     }
 
     /** Диалог выбора числа для прыжка (msg5234): готовый ряд чисел, а не ввод с
@@ -1908,7 +1884,7 @@ class SettingsActivity(private val act: SectionActivity) {
      *  гарнитуры, прыжок. Возврат «назад» ведёт в список «Управления»
      *  (onBackKey), а не в корень. */
     private fun openControlsSub() {
-        controlsSubOpen = true
+        subsection = Subsection.CONTROLS
         screenTitle(getString(R.string.controls_group_title))
         content().removeAllViews()
         // 30.09.2026: подсказок в подразделе нет вовсе (Серж: «в разделе жесты и
@@ -1950,12 +1926,10 @@ class SettingsActivity(private val act: SectionActivity) {
         // нашего окна с объяснением — на экране один переключатель, объяснение там
         // же. Лишний шаг в настройках только путал (человек ждал, что приложение
         // зайдёт само).
-        if (!AllFiles.granted(act)) {
-            addMenuRow(
-                getString(R.string.all_files_missing_row),
-                getString(R.string.all_files_missing_hint),
-            ) { AllFiles.openSettings(act) }
-        }
+        allFilesRow = addMenuRow(
+            getString(R.string.all_files_missing_row),
+            getString(R.string.all_files_missing_hint),
+        ) { AllFiles.openSettings(act) }
         // 07.10.2026, просьба Сержа: книга дочитана — читалка предлагает удалить
         // её (см. ReaderEngine.armEndAsk). Галочка выключает этот вопрос; читается
         // она на каждом конце книги, поэтому применяется сразу. Стоит первой
@@ -2071,7 +2045,7 @@ class SettingsActivity(private val act: SectionActivity) {
      *  (Серж: «убрать оба заголовка, как в „Чтении“»); вдобавок второй врал — из
      *  четырёх кнопок две сверху. */
     private fun openShowSub() {
-        showSubOpen = true
+        subsection = Subsection.SHOW
         screenTitle(getString(R.string.show_group_title))
         content().removeAllViews()
         addHint(getString(R.string.reader_group_hint))
@@ -2129,7 +2103,7 @@ class SettingsActivity(private val act: SectionActivity) {
      *  не пережили этот подраздел. Порядок по делу: сначала два действия (ради
      *  них сюда и заходят), потом расписание и папка. */
     private fun openBackupSub() {
-        backupSubOpen = true
+        subsection = Subsection.BACKUP
         screenTitle(getString(R.string.backup_group_title))
         content().removeAllViews()
         // Чем копия отличается от синхронизации — говорим прямо: обе умеют
@@ -2143,13 +2117,13 @@ class SettingsActivity(private val act: SectionActivity) {
             runBackupCreate(includeSettings = true, includeBooks = true)
         }
         addButton(getString(R.string.backup_restore)) {
-            openBackupFilePicker()
+            act.pick(SettingsPicker.BACKUP_FILE)
         }
         backupAutoRow = addValueButton { pickBackupAuto() }
         // Папка нужна только расписанию: копию можно создать кнопкой и отправить
         // в Telegram. Показываем её строкой ниже расписания и только когда оно
         // включено (см. refreshRows).
-        backupDirRow = addValueButton { pickBackupDirAction() }
+        backupDirRow = addValueButton { act.pick(SettingsPicker.BACKUP_FOLDER) }
         refreshRows()
         scrollTop()
         binding.tvTitle.announceForAccessibility(getString(R.string.backup_group_title))
@@ -2163,7 +2137,7 @@ class SettingsActivity(private val act: SectionActivity) {
      *  здесь стояли две строки входа (Яндекс и Google) и отдельная строка папки, и
      *  человек читал подсказки про Яндекс, когда файл уезжал в Google. */
     private fun openSyncSub() {
-        syncSubOpen = true
+        subsection = Subsection.SYNC
         screenTitle(getString(R.string.sync_title))
         content().removeAllViews()
         // 28.09.2026, просьба Сержа: подраздел сжат — длинной подсказки сверху нет,
@@ -2180,7 +2154,7 @@ class SettingsActivity(private val act: SectionActivity) {
         // выше — а именно этого Серж и не хотел.
         syncStateRow = addValueText().apply { visibility = android.view.View.GONE }
         addButton(getString(R.string.sync_now)) { runSyncNow() }
-        booksBox = addCheck(R.string.sync_books_title, SyncStore.KEY_BOOKS, false) { on ->
+        booksBox = addCheck(R.string.sync_books_title, SyncStore.KEY_BOOKS, false, persist = false) { on ->
             onBooksToggle(on)
         }
         booksRow = addValueButton { pullBooksAction() }
@@ -2200,7 +2174,7 @@ class SettingsActivity(private val act: SectionActivity) {
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.sync_manual_row)
             .setItems(arrayOf(getString(R.string.sync_send), getString(R.string.sync_get))) { _, which ->
-                if (which == 0) sendSyncFile() else openSyncFilePicker()
+                if (which == 0) sendSyncFile() else act.pick(SettingsPicker.SYNC_FILE)
             }
             .setNegativeButton(R.string.toc_close, null)
             .show()
@@ -2395,6 +2369,7 @@ class SettingsActivity(private val act: SectionActivity) {
         key: String,
         def: Boolean,
         hintRes: Int = 0,
+        persist: Boolean = true,
         onChange: ((Boolean) -> Unit)? = null,
     ): SwitchCompat {
         val box = SwitchCompat(act).apply {
@@ -2413,7 +2388,7 @@ class SettingsActivity(private val act: SectionActivity) {
             isChecked = prefs.getBoolean(key, def)
             isClickable = true
             setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(key, checked).apply()
+                if (persist) prefs.edit().putBoolean(key, checked).apply()
                 onChange?.invoke(checked)
             }
             setPadding(dp(4), dp(2), dp(4), dp(2))
@@ -2436,7 +2411,7 @@ class SettingsActivity(private val act: SectionActivity) {
 
     /** Кнопка-строка с резюме значения справа-снизу. Клик открывает диалог. */
     private fun addValueButton(onClick: () -> Unit): Button =
-        addButton("") { onClick() }
+        addButton("", onClick).also(::asPlainText)
 
     private fun addButton(label: String, onClick: () -> Unit): Button {
         val b = Button(act).apply {
@@ -2447,7 +2422,6 @@ class SettingsActivity(private val act: SectionActivity) {
             setOnClickListener { onClick() }
             ripple(this)
         }
-        asPlainText(b)
         content().addView(b, lp().apply {
             topMargin = dp(2)
             bottomMargin = dp(2)
@@ -2471,14 +2445,7 @@ class SettingsActivity(private val act: SectionActivity) {
      *  и фокус с неё не сходит. Кому строка не нужна, просто не берет параметр. */
     private fun addMenuRow(title: String, hint: String, onClick: (Button) -> Unit): Button {
         val b = Button(act).apply {
-            text = SpannableStringBuilder().apply {
-                append(title)
-                append("\n")
-                val hintStart = length
-                append(hint)
-                setSpan(RelativeSizeSpan(0.76f), hintStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                setSpan(ForegroundColorSpan(Palette.DIM), hintStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
+            text = valueLine(title, hint)
             textSize = 17f
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(6), dp(12), dp(6))
@@ -2612,6 +2579,7 @@ class SettingsActivity(private val act: SectionActivity) {
             getString(R.string.folder_title),
             if (tree == null) getString(R.string.folder_none) else folderLabel(Uri.parse(tree))
         )
+        allFilesRow?.visibility = if (AllFiles.granted(act)) View.GONE else View.VISIBLE
         val extraN = ScanFolders.list(act).size
         scanFoldersRow?.text = valueLine(
             getString(R.string.scan_folders_title),
@@ -2787,9 +2755,8 @@ class SettingsActivity(private val act: SectionActivity) {
                 cur,
             ) { d, which ->
                 if (which > 0 && !hasPhonePerm()) {
-                    pendingCallRewind = rewinds[which - 1]
                     d.dismiss()
-                    requestPhonePerm()
+                    act.requestCallPermission(rewinds[which - 1])
                     return@setSingleChoiceItems
                 }
                 val e = prefs.edit()
@@ -2802,7 +2769,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 e.apply()
                 Diag.log(act, "reading", "«Чтение»: после звонка — ${afterCallLabel()}")
                 d.dismiss()
-                rebuildCurrentGroup()
+                refreshRows()
             }
             .setNegativeButton(R.string.toc_close, null)
             .show()
@@ -2832,7 +2799,7 @@ class SettingsActivity(private val act: SectionActivity) {
             ) { d, which ->
                 prefs.edit().putString(MainActivity.KEY_START_REWIND, values[which]).apply()
                 d.dismiss()
-                rebuildCurrentGroup()
+                refreshRows()
             }
             .setNegativeButton(R.string.toc_close, null)
             .show()
@@ -2906,7 +2873,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 // человек слушает гарнитуру и сразу слышит, помогло ли.
                 SilentKeepAlive.levelChanged(act)
                 d.dismiss()
-                rebuildCurrentGroup()
+                refreshRows()
             }
             .setNegativeButton(R.string.toc_close, null)
             .show()
@@ -3050,21 +3017,18 @@ class SettingsActivity(private val act: SectionActivity) {
                 toast(getString(R.string.lib_tabs_cannot_all))
                 return
             }
-            if (mode == LibraryActivity.activeFilterMode) {
-                // 29.10.2026, вопрос Сержа «почему нельзя скрыть прочитанное»:
-                // запрет был из-за того, что вкладка ОТКРЫТА в библиотеке. Теперь
-                // прятать можно: полка встанет на «Все».
-                LibraryActivity.forgetActiveFilter(prefs)
-            }
             val visibleNonAll = order.filter { it !in hidden && it != LibraryActivity.FILTER_ALL }
             if (visibleNonAll.size <= 1) {
                 toast(getString(R.string.lib_tabs_cannot_last))
                 return
             }
+            if (mode == LibraryActivity.activeFilterMode) {
+                LibraryActivity.forgetActiveFilter(prefs)
+            }
             hidden.add(mode)
         }
         LibraryActivity.saveTabs(prefs, order, hidden)
-        rebuildCurrentGroup()
+        refreshRows()
     }
 
     private fun moveTab(mode: Int, dir: Int) {
@@ -3076,19 +3040,17 @@ class SettingsActivity(private val act: SectionActivity) {
         order[i] = order[j]
         order[j] = t
         LibraryActivity.saveTabs(prefs, order, LibraryActivity.tabsHidden(prefs))
-        rebuildCurrentGroup()
+        openGroup(Group.LIBRARY, announce = false)
+        tabRowButtons.firstOrNull { it.first == mode }?.second?.let { row ->
+            TabNav.refocusAfterRebuild(content(), row)
+        }
     }
 
     private fun resetTabs() {
         LibraryActivity.saveTabs(prefs, LibraryActivity.TAB_MODES.toList(), emptySet())
         toast(getString(R.string.lib_tabs_reset_done))
-        rebuildCurrentGroup()
-    }
-
-    /** Пересобрать открытый сейчас раздел (после смены значения внутри него). */
-    private fun rebuildCurrentGroup() {
-        val g = group ?: return
-        openGroup(g)
+        openGroup(Group.LIBRARY, announce = false)
+        resetTabsRow?.let { TabNav.refocusAfterRebuild(content(), it) }
     }
 
     // ---------------- Резервная копия и восстановление (#100) ----------------
@@ -3108,7 +3070,6 @@ class SettingsActivity(private val act: SectionActivity) {
             val folderWasOn = BackupStore.dirUri(ctx) != null
             val folderDoc = if (folderWasOn) BackupStore.writeAutoFile(ctx, bytes) else null
             runOnUiThread {
-                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
                 if (folderDoc != null) {
                     toast(getString(R.string.backup_folder_copied))
                     Vibra.confirm(act)
@@ -3157,22 +3118,12 @@ class SettingsActivity(private val act: SectionActivity) {
         }
     }
 
-    /** Выбор папки автокопий (SAF-tree, один раз) / смена. Без промежуточного
-     *  окошка: касание строки сразу открывает системный выбор (30.09.2026). */
-    private fun pickBackupDirAction() {
-        openBackupDirPicker()
-    }
-
     private fun onBackupDirPicked(tree: Uri) {
-        try {
-            contentResolver.takePersistableUriPermission(
-                tree,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
-        } catch (_: Exception) {
+        if (!persistFolder(tree, write = true) && AllFiles.resolveDir(tree) == null) {
+            toast(getString(R.string.settings_folder_grant_error))
+            return
         }
         prefs.edit().putString(BackupStore.KEY_DIR, tree.toString()).apply()
-        toast(getString(R.string.backup_dir_saved))
         refreshRows()
         probeBackupDir(tree)
     }
@@ -3349,42 +3300,75 @@ class SettingsActivity(private val act: SectionActivity) {
      *  на Диск сотни мегабайт нельзя. Без входа в Яндекс переносить некуда —
      *  галочку возвращаем назад и говорим почему. */
     private fun onBooksToggle(on: Boolean) {
-        if (!on) return
+        if (updatingBooksBox) return
+        val request = ++booksPlanRequest
+        if (!on) {
+            setBooksEnabled(false)
+            return
+        }
         val trouble = SyncStore.booksTrouble(act)
         if (trouble != null) {
             toast(trouble)
-            booksBox?.isChecked = false // вернёт и галочку, и память
+            setBooksEnabled(false)
             return
         }
+        val cloud = bookCloud()
         toast(getString(R.string.sync_books_counting))
         Thread {
             val plan = SyncStore.planBooks(act)
             runOnUiThread {
+                if (subsection != Subsection.SYNC || request != booksPlanRequest || booksBox?.isChecked != true) {
+                    return@runOnUiThread
+                }
+                if (cloud != bookCloud()) {
+                    setBooksEnabled(false)
+                    return@runOnUiThread
+                }
                 val err = plan.error
                 when {
                     err != null -> {
                         toast(getString(R.string.sync_books_list_fail, err))
-                        booksBox?.isChecked = false
+                        setBooksEnabled(false)
                     }
                     plan.up.isEmpty() -> {
+                        setBooksEnabled(true)
                         toast(getString(R.string.sync_books_all_there))
                         refreshRows()
                     }
-                    else -> askBooksPush(plan)
+                    else -> askBooksPush(plan, cloud)
                 }
             }
         }.start()
     }
 
     /** Подтверждение заливки: сколько книг и сколько это мегабайт. */
-    private fun askBooksPush(plan: SyncStore.BookPlan) {
+    private fun setBooksEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(SyncStore.KEY_BOOKS, enabled) }
+        updatingBooksBox = true
+        try {
+            booksBox?.isChecked = enabled
+        } finally {
+            updatingBooksBox = false
+        }
+    }
+
+    private fun bookCloud(): Pair<String, String> = SyncStore.kind(act) to syncAccountLabel()
+
+    private fun askBooksPush(plan: SyncStore.BookPlan, cloud: Pair<String, String>) {
         val what = getString(R.string.sync_books_what, qty(R.plurals.sync_books_n, plan.up.size), booksSize(plan.upBytes))
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.sync_books_title)
             .setMessage(what + "\n\n" + getString(R.string.sync_books_ask))
-            .setPositiveButton(R.string.sync_books_go) { _, _ -> startBooksPush(plan) }
-            .setNegativeButton(R.string.dialog_cancel) { _, _ -> booksBox?.isChecked = false }
-            .setOnCancelListener { booksBox?.isChecked = false }
+            .setPositiveButton(R.string.sync_books_go) { _, _ ->
+                if (cloud == bookCloud()) {
+                    setBooksEnabled(true)
+                    startBooksPush(plan)
+                } else {
+                    setBooksEnabled(false)
+                }
+            }
+            .setNegativeButton(R.string.dialog_cancel) { _, _ -> setBooksEnabled(false) }
+            .setOnCancelListener { setBooksEnabled(false) }
             .show()
     }
 
@@ -3413,10 +3397,12 @@ class SettingsActivity(private val act: SectionActivity) {
             toast(trouble)
             return
         }
+        val cloud = bookCloud()
         toast(getString(R.string.sync_books_checking))
         Thread {
             val plan = SyncStore.planBooks(act)
             runOnUiThread {
+                if (subsection != Subsection.SYNC || cloud != bookCloud()) return@runOnUiThread
                 val err = plan.error
                 when {
                     err != null -> toast(getString(R.string.sync_books_list_fail, err))
@@ -3424,18 +3410,20 @@ class SettingsActivity(private val act: SectionActivity) {
                         toast(getString(R.string.sync_books_none_toast))
                         refreshRows()
                     }
-                    else -> askBooksPull(plan)
+                    else -> askBooksPull(plan, cloud)
                 }
             }
         }.start()
     }
 
-    private fun askBooksPull(plan: SyncStore.BookPlan) {
+    private fun askBooksPull(plan: SyncStore.BookPlan, cloud: Pair<String, String>) {
         val what = getString(R.string.sync_books_what, qty(R.plurals.sync_books_n, plan.down.size), booksSize(plan.downBytes))
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.sync_books_title)
             .setMessage(getString(R.string.sync_books_pull_ask, what))
-            .setPositiveButton(R.string.sync_books_pull_go) { _, _ -> startBooksPull(plan) }
+            .setPositiveButton(R.string.sync_books_pull_go) { _, _ ->
+                if (cloud == bookCloud()) startBooksPull(plan)
+            }
             .setNegativeButton(R.string.dialog_cancel, null)
             .show()
     }
@@ -3477,20 +3465,13 @@ class SettingsActivity(private val act: SectionActivity) {
         // Сержа): окошко с одной строкой «Сменить папку» и кнопкой «Закрыть» вслепую
         // только путало. Если папка уже есть (своя, папка книг в облаке или папка
         // копий) — выбор по-прежнему не навязываем, но и не прячем за окном.
-        openSyncDirPicker()
-    }
-
-    private fun openSyncDirPicker() {
-        act.openTreePicker { uri -> if (uri != null) onSyncDirPicked(uri) }
+        act.pick(SettingsPicker.SYNC_FOLDER)
     }
 
     private fun onSyncDirPicked(tree: Uri) {
-        try {
-            contentResolver.takePersistableUriPermission(
-                tree,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
-        } catch (_: Exception) {
+        if (!persistFolder(tree, write = true)) {
+            toast(getString(R.string.settings_folder_grant_error))
+            return
         }
         SyncStore.setDir(act, tree)
         // Выбрал папку — значит синхронизация идёт через папку: запоминаем место.
@@ -3512,7 +3493,7 @@ class SettingsActivity(private val act: SectionActivity) {
         toast(getString(R.string.sync_now))
         Thread {
             SyncStore.sync(act)
-            act.runOnUiThread {
+            runOnUiThread {
                 // Текст отчёта берём из SyncStore — тот же, что ложится в строку
                 // «Последняя синхронизация»: одно место, один текст.
                 toast(SyncStore.lastResult(act) ?: getString(R.string.sync_same))
@@ -3544,26 +3525,18 @@ class SettingsActivity(private val act: SectionActivity) {
         }
     }
 
-    /** Ручной путь: принять файл, принесённый из Telegram или из проводника. */
-    private fun openSyncFilePicker() {
-        act.openDocPicker(arrayOf("application/json", "text/plain", "*/*")) { uri ->
-            if (uri != null) importSyncFile(uri)
-        }
-    }
-
     private fun importSyncFile(uri: Uri) {
-        val bytes = runCatching {
-            contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull()
-        if (bytes == null || bytes.isEmpty()) {
-            toast(getString(R.string.sync_pick_fail))
-            return
-        }
         toast(getString(R.string.sync_now))
+        val ctx = act.applicationContext
         Thread {
-            SyncStore.importBytes(act, bytes)
-            act.runOnUiThread {
-                toast(SyncStore.lastResult(act) ?: getString(R.string.sync_same))
+            val bytes = runCatching { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                runOnUiThread { toast(getString(R.string.sync_pick_fail)) }
+                return@Thread
+            }
+            SyncStore.importBytes(ctx, bytes)
+            runOnUiThread {
+                toast(SyncStore.lastResult(ctx) ?: getString(R.string.sync_same))
                 refreshRows()
             }
         }.start()
@@ -3586,57 +3559,41 @@ class SettingsActivity(private val act: SectionActivity) {
      *  работает, а раньше ещё и ронял приложение. Проверяем сразу созданием и
      *  удалением пробника и предупреждаем, если папка не подходит. */
     private fun probeBackupDir(tree: Uri) {
+        val ctx = act.applicationContext
         Thread {
-            val ok = runCatching {
-                val probe = DocumentsContract.createDocument(
-                    contentResolver, tree, "application/json", "BookVoice_probe"
-                ) ?: return@runCatching false
-                DocumentsContract.deleteDocument(contentResolver, probe)
-                true
-            }.getOrDefault(false)
+            val saf = BackupStore.probeFolder(ctx, tree)
+            val realDir = if (saf) null else AllFiles.resolveDir(tree)
+            val canUseReal = realDir != null && AllFiles.granted(ctx)
+            val writable = saf || (canUseReal && AllFiles.probeViaRealPath(ctx, tree))
             runOnUiThread {
-                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
-                if (ok) return@runOnUiThread
-                // SAF-запись не вышла (MixPlorer и т.п. не умеют createDocument).
-                // Если папке можно сопоставить реальный путь — она заработает
-                // через «Доступ ко всем файлам» (AllFiles), папку не трогаем.
-                val dir = AllFiles.resolveDir(tree)
-                if (dir == null) {
-                    toast(getString(R.string.backup_dir_unwritable))
-                    return@runOnUiThread
-                }
-                if (AllFiles.granted(act)) {
-                    // Доступ есть: проверяем реальным путём — если не пишет,
-                    // значит папка правда не подходит.
-                    if (!AllFiles.probeViaRealPath(act, tree)) {
-                        toast(getString(R.string.backup_dir_unwritable))
-                    }
-                } else {
-                    // Папка рабочая только с реальным путём — просим доступ.
-                    AllFiles.ask(act, getString(R.string.all_files_explain))
+                if (subsection != Subsection.BACKUP || BackupStore.dirUri(ctx) != tree) return@runOnUiThread
+                when {
+                    writable -> toast(getString(R.string.backup_dir_saved))
+                    realDir != null && !canUseReal -> AllFiles.ask(act, getString(R.string.all_files_explain))
+                    else -> toast(getString(R.string.backup_dir_unwritable))
                 }
             }
         }.start()
     }
 
-    /** Восстановление: разбор файла → что внутри → блоки галочками → MERGE. */
+    /** Системный провайдер может читать копию из облака. */
     private fun onBackupFilePicked(uri: Uri) {
-        val bytes = runCatching {
-            contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull()
-        if (bytes == null || bytes.isEmpty()) {
-            toast(getString(R.string.backup_restore_fail, "файл не читается"))
-            return
-        }
-        val info = BackupStore.parse(act, bytes)
-        if (info == null) {
-            toast(getString(R.string.backup_bad_file))
-            return
-        }
-        if (!info.hasSettings && !info.hasBooks) {
-            toast(getString(R.string.backup_bad_file))
-            return
-        }
+        val ctx = act.applicationContext
+        Thread {
+            val bytes = runCatching { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            val info = bytes?.takeIf { it.isNotEmpty() }?.let { BackupStore.parse(ctx, it) }
+            runOnUiThread {
+                if (subsection != Subsection.BACKUP) return@runOnUiThread
+                when {
+                    bytes == null || bytes.isEmpty() -> toast(getString(R.string.backup_restore_fail, "файл не читается"))
+                    info == null || (!info.hasSettings && !info.hasBooks) -> toast(getString(R.string.backup_bad_file))
+                    else -> confirmRestore(bytes, info)
+                }
+            }
+        }.start()
+    }
+
+    private fun confirmRestore(bytes: ByteArray, info: BackupStore.BackupFile) {
         // 30.09.2026: галочек «что брать» больше нет — восстанавливаем всё, что
         // есть в файле. Окно остаётся подтверждением: по нему слышно, копия от
         // какого числа и что в ней лежит.
@@ -3653,16 +3610,21 @@ class SettingsActivity(private val act: SectionActivity) {
             .setTitle(R.string.backup_blocks_restore)
             .setMessage(msg)
             .setPositiveButton(R.string.backup_restore_go) { _, _ ->
-                val res = BackupStore.restore(act, bytes, info.hasSettings, info.hasBooks)
-                if (res == null) {
-                    toast(getString(R.string.backup_restore_fail, "файл повреждён"))
-                } else {
-                    toast(getString(
-                        R.string.backup_restore_result,
-                        res.booksAdded, res.booksUpdated, res.quotesAdded,
-                    ))
-                }
-                refreshRows()
+                val ctx = act.applicationContext
+                Thread {
+                    val res = BackupStore.restore(ctx, bytes, info.hasSettings, info.hasBooks)
+                    runOnUiThread {
+                        if (res == null) {
+                            toast(getString(R.string.backup_restore_fail, "файл повреждён"))
+                        } else {
+                            toast(getString(
+                                R.string.backup_restore_result,
+                                res.booksAdded, res.booksUpdated, res.quotesAdded,
+                            ))
+                        }
+                        refreshRows()
+                    }
+                }.start()
             }
             .setNegativeButton(R.string.toc_close, null)
             .show()
@@ -3679,7 +3641,7 @@ class SettingsActivity(private val act: SectionActivity) {
         )
         val cur = values.indexOf(
             prefs.getString(BackupStore.KEY_AUTO, BackupStore.AUTO_DEFAULT)
-        ).coerceAtLeast(2)
+        ).takeIf { it >= 0 } ?: values.indexOf(BackupStore.AUTO_DEFAULT)
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.backup_auto_dialog)
             .setSingleChoiceItems(
@@ -3741,15 +3703,21 @@ class SettingsActivity(private val act: SectionActivity) {
     private fun treeUri(): String? = prefs.getString(LibraryActivity.KEY_TREE, null)
 
     private fun onFolderPicked(tree: Uri) {
-        try {
-            contentResolver.takePersistableUriPermission(
-                tree, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (_: Exception) {
+        val writable = persistFolder(tree, write = true)
+        if (!writable && !persistFolder(tree, write = false)) {
+            toast(getString(R.string.settings_folder_grant_error))
+            return
         }
         prefs.edit().putString(LibraryActivity.KEY_TREE, tree.toString()).apply()
-        toast(getString(R.string.folder_saved) + ". " + getString(R.string.folder_hint))
+        val hint = if (writable) R.string.folder_hint else R.string.settings_folder_read_only
+        toast(getString(R.string.folder_saved) + ". " + getString(hint))
         refreshRows()
+    }
+
+    private fun persistFolder(tree: Uri, write: Boolean): Boolean {
+        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val flags = if (write) read or Intent.FLAG_GRANT_WRITE_URI_PERMISSION else read
+        return runCatching { contentResolver.takePersistableUriPermission(tree, flags) }.isSuccess
     }
 
     /** Человеческое имя папки из tree-uri (например "primary:Books" -> "Books"). */
@@ -3788,19 +3756,28 @@ class SettingsActivity(private val act: SectionActivity) {
      *
      *  #75 (msg5618): это же и `VoicePicker.Host.withPlayer` — списки движка,
      *  языка и голоса открывает общий набор. */
+    private fun settingsPlayer(): SpeechPlayer? = MainActivity.active?.player?.takeIf {
+        it.isReady && it.enginePackage == prefs.getString(MainActivity.KEY_ENGINE, null)
+    }
+
     private fun withVoiceEngine(titleRes: Int, onReady: (SpeechPlayer, Boolean) -> Unit) {
-        val live = MainActivity.active?.player
-        if (live != null && live.isReady) {
+        val live = settingsPlayer()
+        if (live != null) {
             onReady(live, false)
             return
         }
+        val engine = prefs.getString(MainActivity.KEY_ENGINE, null)
         val tmp = SpeechPlayer(act.applicationContext)
         val loading = MaterialAlertDialogBuilder(act)
             .setTitle(titleRes)
             .setMessage(R.string.engine_loading)
             .setNegativeButton(R.string.toc_close, null)
             .show()
-        tmp.setEngine(prefs.getString(MainActivity.KEY_ENGINE, null)) { ok ->
+        tmp.setEngine(engine) { ok ->
+            if (act.isFinishing || act.isDestroyed || !loading.isShowing) {
+                tmp.shutdown()
+                return@setEngine
+            }
             if (!ok) {
                 // 0.4.82: движок поднялся с ответом «успех», но его уже погасили,
                 // — это тоже считаем отказом; выбор при этом НЕ трогаем.
@@ -3819,11 +3796,6 @@ class SettingsActivity(private val act: SectionActivity) {
                 runCatching { loading.dismiss() }
                 tmp.shutdown()
                 toast("Не удалось запустить голосовой движок")
-                return@setEngine
-            }
-            if (!loading.isShowing) {
-                // Пользователь закрыл окно, пока движок инициализировался.
-                tmp.shutdown()
                 return@setEngine
             }
             runCatching { loading.dismiss() }
