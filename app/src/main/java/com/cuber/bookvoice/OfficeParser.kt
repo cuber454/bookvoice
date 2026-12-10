@@ -1,9 +1,10 @@
 package com.cuber.bookvoice
 
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
-import java.io.StringReader
+import java.io.IOException
 import java.util.Locale
 import java.util.zip.ZipInputStream
 
@@ -28,11 +29,13 @@ internal object OfficeParser {
 
     // ---------------- Общее для обоих форматов ----------------
 
-    /** Абзац книги: текст, название главы (если абзац оказался заголовком) и
-     *  тексты сносок, которые в нём стоят. */
-    private class Para(val text: String, val title: String?, val notes: List<String>) {
-        fun toBlock() = BookParser.BlockParagraph(text, title, notes)
-    }
+    private const val WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    private const val WORD_STRICT = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+    private const val DC = "http://purl.org/dc/elements/1.1/"
+    private const val ODF_OFFICE = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    private const val ODF_TEXT = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    private const val ODF_META = "urn:oasis:names:tc:opendocument:xmlns:meta:1.0"
+    private val whitespace = Regex("\\s+")
 
     /** Открыть только нужные записи архива. Книги тащат внутри картинки и
      *  шрифты — в память их не берём: [wanted] отбирает по имени. */
@@ -43,9 +46,10 @@ internal object OfficeParser {
             while (e != null) {
                 if (!e.isDirectory) {
                     val key = BookParser.normName(e.name)
-                    if (key in wanted) {
+                    if (key in wanted && key !in out) {
                         val bytes = zis.readBytes()
                         if (bytes.isNotEmpty()) out[key] = bytes
+                        if (out.size == wanted.size) break
                     }
                 }
                 e = zis.nextEntry
@@ -54,33 +58,54 @@ internal object OfficeParser {
         return out
     }
 
-    private fun parser(xml: String): XmlPullParser =
-        XmlPullParserFactory.newInstance().newPullParser().apply { setInput(StringReader(xml)) }
-
-    /** Имя элемента без префикса пространства имён и в нижнем регистре: парсер
-     *  отдаёт и `w:footnoteReference`, и `footnoteReference` — зависит от режима
-     *  разбора. Сравниваем всегда в нижнем регистре (`footnotereference`). */
-    private fun local(name: String): String =
-        name.substringAfterLast(':').lowercase(Locale.ROOT)
-
-    /** Значение атрибута по локальному имени — по той же причине, что [local]. */
-    private fun xattr(xp: XmlPullParser, name: String): String? {
-        for (i in 0 until xp.attributeCount) {
-            val n = xp.getAttributeName(i)
-            if (n == name || n.endsWith(":$name")) return xp.getAttributeValue(i)
+    private fun parser(xml: ByteArray): XmlPullParser =
+        XmlPullParserFactory.newInstance().newPullParser().apply {
+            setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+            setInput(ByteArrayInputStream(xml), null)
         }
-        return null
+
+    private fun XmlPullParser.wordTag(): String? =
+        name.takeIf { namespace == WORD || namespace == WORD_STRICT }
+
+    private fun XmlPullParser.wordAttr(name: String): String? = getAttributeValue(namespace, name)
+
+    private fun XmlPullParser.outlineLevel(): Int? = wordAttr("val")?.toIntOrNull()?.takeIf { it in 0..9 }
+
+    private fun XmlPullParser.skipElement() {
+        val start = depth
+        do {
+            next()
+        } while (eventType != XmlPullParser.END_DOCUMENT &&
+            (eventType != XmlPullParser.END_TAG || depth != start))
     }
 
-    /** Текст первого тега с указанным полным именем (`dc:title`). */
-    private fun tagText(xml: String, fullName: String): String? {
-        val re = Regex(
-            "<" + Regex.escape(fullName) + "(?:\\s[^>]*)?>(.*?)</" + Regex.escape(fullName) + "\\s*>",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
-        )
-        return re.find(xml)
-            ?.let { BookParser.unescape(BookParser.stripTags(it.groupValues[1])).trim() }
-            ?.takeIf { it.isNotEmpty() }
+    private fun metadata(xml: ByteArray?): BookParser.BookMeta? = if (xml == null) null else try {
+        readMetadata(xml)
+    } catch (_: XmlPullParserException) {
+        null
+    } catch (_: IOException) {
+        null
+    }
+
+    private fun readMetadata(xml: ByteArray): BookParser.BookMeta? {
+        val xp = parser(xml)
+        var title: String? = null
+        var author: String? = null
+        var initialAuthor: String? = null
+        while (xp.next() != XmlPullParser.END_DOCUMENT) {
+            if (xp.eventType != XmlPullParser.START_TAG) continue
+            when (xp.namespace) {
+                DC -> when (xp.name) {
+                    "title" -> if (title == null) title = xp.nextText().trim().ifEmpty { null }
+                    "creator" -> if (author == null) author = xp.nextText().trim().ifEmpty { null }
+                }
+                ODF_META -> if (xp.name == "initial-creator" && initialAuthor == null) {
+                    initialAuthor = xp.nextText().trim().ifEmpty { null }
+                }
+            }
+        }
+        author = initialAuthor ?: author
+        return if (title == null && author == null) null else BookParser.BookMeta(title, author)
     }
 
     // ---------------- DOCX ----------------
@@ -97,182 +122,151 @@ internal object OfficeParser {
             setOf(DOCX_DOCUMENT, DOCX_FOOTNOTES, DOCX_ENDNOTES, DOCX_STYLES, DOCX_CORE),
         )
         val document = files[DOCX_DOCUMENT] ?: return null
-        val headings = headingStyles(files[DOCX_STYLES]?.let { BookParser.decodeText(it) })
-        // Сноски и концевые сноски — один общий словарь: для читателя разницы
-        // между «внизу страницы» и «в конце книги» нет, и то и другое он хочет
-        // слышать на месте ссылки.
-        val notes = HashMap<String, String>()
-        notes.putAll(docxNotes(files[DOCX_FOOTNOTES]?.let { BookParser.decodeText(it) }))
-        notes.putAll(docxNotes(files[DOCX_ENDNOTES]?.let { BookParser.decodeText(it) }))
-
-        val paras = docxParagraphs(BookParser.decodeText(document), headings, notes)
-        val chapters = BookParser.blocksToChapters(paras.map { it.toBlock() })
+        val styles = docxStyles(files[DOCX_STYLES])
+        // Нумерация сносок внизу страницы и концевых сносок независимая.
+        val footnotes = docxNotes(files[DOCX_FOOTNOTES])
+        val endnotes = docxNotes(files[DOCX_ENDNOTES])
+        val paras = docxParagraphs(document, styles, footnotes, endnotes)
+        val chapters = BookParser.blocksToChapters(paras)
         if (chapters.isEmpty()) return null
 
-        val core = files[DOCX_CORE]?.let { BookParser.decodeText(it) }
-        return BookDocument(
-            title = core?.let { tagText(it, "dc:title") },
-            author = core?.let { tagText(it, "dc:creator") },
-            chapters = chapters,
-        )
+        val meta = metadata(files[DOCX_CORE])
+        return BookDocument(meta?.title, meta?.author, chapters)
     }
 
-    fun peekDocx(data: ByteArray): BookParser.BookMeta? {
-        val core = readEntries(data, setOf(DOCX_CORE))[DOCX_CORE] ?: return null
-        val text = BookParser.decodeText(core)
-        val title = tagText(text, "dc:title")
-        val author = tagText(text, "dc:creator")
-        if (title == null && author == null) return null
-        return BookParser.BookMeta(title, author)
-    }
+    fun peekDocx(data: ByteArray): BookParser.BookMeta? =
+        metadata(readEntries(data, setOf(DOCX_CORE))[DOCX_CORE])
 
     /** Абзацы тела документа. Заголовок отличается по стилю абзаца или по
      *  уровню структуры; сноска — по ссылке внутри абзаца. */
     private fun docxParagraphs(
-        xml: String,
-        headings: Set<String>,
-        notes: Map<String, String>,
-    ): List<Para> {
+        xml: ByteArray,
+        styles: Map<String, DocxStyle>,
+        footnotes: Map<String, String>,
+        endnotes: Map<String, String>,
+    ): List<BookParser.BlockParagraph> {
         val xp = parser(xml)
-        val out = ArrayList<Para>()
-        var inPara = false
-        var capture = false              // внутри <w:t> — берём текст
-        var skipText = false             // внутри поля/удалённого текста — не берём
-        var heading = false
+        val out = ArrayList<BookParser.BlockParagraph>()
+        var inBody = false
+        var paraDepth = 0
+        var outline: Int? = null
         var style: String? = null
         val buf = StringBuilder()
         val here = ArrayList<String>()
 
         fun flush() {
-            val text = buf.toString().replace(Regex("\\s+"), " ").trim()
-            val styleNow = style
-            val isHeading = heading || (styleNow != null && inHeadings(styleNow, headings))
+            val text = buf.toString().replace(whitespace, " ").trim()
+            val isHeading = outline?.let { it < 9 } ?: isHeadingStyle(style, styles)
             if (text.isNotEmpty() || here.isNotEmpty()) {
-                out.add(Para(text, if (isHeading) text.takeIf { it.isNotEmpty() } else null, here.toList()))
+                out.add(BookParser.BlockParagraph(text, text.takeIf { isHeading }, here.toList()))
             }
             buf.setLength(0)
             here.clear()
-            inPara = false
-            heading = false
+            paraDepth = 0
+            outline = null
             style = null
         }
 
-        var type = xp.eventType
-        while (type != XmlPullParser.END_DOCUMENT) {
-            when (type) {
-                XmlPullParser.START_TAG -> {
-                    when (local(xp.name)) {
-                        "p" -> if (!inPara) {
-                            inPara = true
-                            buf.setLength(0)
-                            here.clear()
-                        }
-                        "t" -> capture = true
-                        "instrtext", "deltext" -> skipText = true
-                        "pstyle" -> style = xattr(xp, "val")
-                        // Уровень структуры проставлен у абзацев, оформленных
-                        // как заголовок, — даже если имя стиля нам незнакомо.
-                        "outlinelvl" -> heading = true
-                        "tab", "br" -> if (inPara) buf.append(' ')
-                        "footnotereference", "endnotereference" -> {
-                            // Номер сноски в текст абзаца не попадает: он лежит
-                            // в отдельном файле, и метку вырезать не из чего.
-                            val id = xattr(xp, "id")
-                            val note = id?.let { notes[it] }
-                            if (note != null) here.add(note)
-                        }
-                        else -> {}
-                    }
+        while (xp.next() != XmlPullParser.END_DOCUMENT) {
+            val tag = xp.wordTag()
+            when (xp.eventType) {
+                XmlPullParser.START_TAG -> when {
+                    tag == "body" -> inBody = true
+                    !inBody -> continue
+                    tag == "del" || tag == "moveFrom" || tag == "pPrChange" -> xp.skipElement()
+                    tag == "p" -> if (paraDepth == 0) paraDepth = xp.depth else buf.append(' ')
+                    paraDepth == 0 -> continue
+                    tag == "t" -> buf.append(xp.nextText())
+                    tag == "pStyle" && xp.depth == paraDepth + 2 -> style = xp.wordAttr("val")
+                    tag == "outlineLvl" && xp.depth == paraDepth + 2 -> outline = xp.outlineLevel()
+                    tag == "tab" || tag == "br" || tag == "cr" -> buf.append(' ')
+                    tag == "footnoteReference" -> footnotes[xp.wordAttr("id")]?.let(here::add)
+                    tag == "endnoteReference" -> endnotes[xp.wordAttr("id")]?.let(here::add)
                 }
-                XmlPullParser.TEXT -> {
-                    if (capture && !skipText && inPara) buf.append(xp.text)
-                }
-                XmlPullParser.END_TAG -> when (local(xp.name)) {
-                    "t" -> capture = false
-                    "instrtext", "deltext" -> skipText = false
-                    "p" -> if (inPara) flush()
-                    else -> {}
+                XmlPullParser.END_TAG -> when (tag) {
+                    "body" -> inBody = false
+                    "p" -> if (xp.depth == paraDepth) flush() else if (paraDepth != 0) buf.append(' ')
                 }
             }
-            type = xp.next()
         }
-        if (inPara) flush()
         return out
     }
 
     /** Сноски из word/footnotes.xml или word/endnotes.xml: id → текст. Записи
      *  `separator` и `continuationSeparator` — служебные линии-разделители,
      *  у них нет текста заметки; их пропускаем по атрибуту type. */
-    private fun docxNotes(xml: String?): Map<String, String> {
+    private fun docxNotes(xml: ByteArray?): Map<String, String> {
         if (xml == null) return emptyMap()
         val out = HashMap<String, String>()
         val xp = parser(xml)
         var id: String? = null
-        var skip = false
-        var capture = false
         val buf = StringBuilder()
 
-        var type = xp.eventType
-        while (type != XmlPullParser.END_DOCUMENT) {
-            when (type) {
-                XmlPullParser.START_TAG -> when (local(xp.name)) {
+        while (xp.next() != XmlPullParser.END_DOCUMENT) {
+            val tag = xp.wordTag()
+            when (xp.eventType) {
+                XmlPullParser.START_TAG -> when (tag) {
                     "footnote", "endnote" -> {
-                        id = xattr(xp, "id")
-                        skip = xattr(xp, "type") != null
+                        val type = xp.wordAttr("type")
+                        if (type != null && type != "normal") {
+                            xp.skipElement()
+                            continue
+                        }
+                        id = xp.wordAttr("id")
                         buf.setLength(0)
                     }
-                    "t" -> capture = true
-                    "tab", "br" -> if (id != null && !skip) buf.append(' ')
-                    else -> {}
+                    "del", "moveFrom" -> xp.skipElement()
+                    "t" -> if (id != null) buf.append(xp.nextText())
+                    "tab", "br", "cr" -> if (id != null) buf.append(' ')
                 }
-                XmlPullParser.TEXT -> if (capture && id != null && !skip) buf.append(xp.text)
-                XmlPullParser.END_TAG -> when (local(xp.name)) {
-                    "t" -> capture = false
+                XmlPullParser.END_TAG -> when (tag) {
+                    "p" -> if (id != null) buf.append(' ')
                     "footnote", "endnote" -> {
-                        val text = buf.toString().replace(Regex("\\s+"), " ").trim()
-                        if (id != null && !skip && text.isNotEmpty()) out[id] = text
+                        val text = buf.toString().replace(whitespace, " ").trim()
+                        if (id != null && text.isNotEmpty()) out[id] = text
                         id = null
-                        skip = false
                     }
-                    else -> {}
                 }
             }
-            type = xp.next()
         }
         return out
     }
 
-    /** Стили-заголовки: styleId в нижнем регистре. В word/styles.xml у стиля
-     *  есть и машинный id, и человеческое имя (`heading 1`, «Заголовок 1») —
-     *  годятся оба, поэтому в набор кладём id, а имя проверяем шаблоном. */
-    private fun headingStyles(xml: String?): Set<String> {
-        if (xml == null) return emptySet()
-        val out = HashSet<String>()
+    private data class DocxStyle(val name: String?, val base: String?, val outline: Int?)
+
+    private fun docxStyles(xml: ByteArray?): Map<String, DocxStyle> {
+        if (xml == null) return emptyMap()
+        val out = HashMap<String, DocxStyle>()
         val xp = parser(xml)
         var id: String? = null
         var name: String? = null
-        var inStyle = false
+        var base: String? = null
+        var outline: Int? = null
 
-        var type = xp.eventType
-        while (type != XmlPullParser.END_DOCUMENT) {
-            when (type) {
-                XmlPullParser.START_TAG -> when (local(xp.name)) {
+        while (xp.next() != XmlPullParser.END_DOCUMENT) {
+            val tag = xp.wordTag()
+            when (xp.eventType) {
+                XmlPullParser.START_TAG -> when (tag) {
                     "style" -> {
-                        id = xattr(xp, "styleId")
+                        val type = xp.wordAttr("type")
+                        if (type != null && type != "paragraph") {
+                            xp.skipElement()
+                            continue
+                        }
+                        id = xp.wordAttr("styleId")?.lowercase(Locale.ROOT)
                         name = null
-                        inStyle = true
+                        base = null
+                        outline = null
                     }
-                    "name" -> if (inStyle) name = xattr(xp, "val")
-                    else -> {}
+                    "name" -> if (id != null) name = xp.wordAttr("val")
+                    "basedOn" -> if (id != null) base = xp.wordAttr("val")
+                    "outlineLvl" -> if (id != null) outline = xp.outlineLevel()
                 }
-                XmlPullParser.END_TAG -> if (local(xp.name) == "style") {
-                    if (inStyle && id != null && name != null && NAME_IS_HEADING.containsMatchIn(name)) {
-                        out.add(id.lowercase(Locale.ROOT))
-                    }
-                    inStyle = false
+                XmlPullParser.END_TAG -> if (tag == "style" && id != null) {
+                    out[id] = DocxStyle(name, base, outline)
+                    id = null
                 }
             }
-            type = xp.next()
         }
         return out
     }
@@ -280,13 +274,21 @@ internal object OfficeParser {
     /** Стиль абзаца — заголовок? Машинный id сверяем с таблицей стилей, а если
      *  таблицы нет — по самому id: Word зовёт встроенные заголовки `Heading1`,
      *  русская версия — «Заголовок1». */
-    private fun inHeadings(style: String, headings: Set<String>): Boolean {
-        val s = style.lowercase(Locale.ROOT)
-        return headings.contains(s) || NAME_IS_HEADING.containsMatchIn(s)
+    private fun isHeadingStyle(style: String?, styles: Map<String, DocxStyle>): Boolean {
+        var id = style?.lowercase(Locale.ROOT) ?: return false
+        val visited = HashSet<String>()
+        while (visited.add(id)) {
+            val def = styles[id]
+            def?.outline?.let { return it < 9 }
+            if (NAME_IS_HEADING.containsMatchIn(id) ||
+                def?.name?.let(NAME_IS_HEADING::containsMatchIn) == true) return true
+            id = def?.base?.lowercase(Locale.ROOT) ?: return false
+        }
+        return false
     }
 
     private val NAME_IS_HEADING = Regex(
-        "^(?:heading|заголовок|title|название|chapter|глава)\\b",
+        "^(?:heading|заголовок|title|название|chapter|глава)(?:\\s*[1-9])?(?![\\p{L}\\p{N}_])",
         RegexOption.IGNORE_CASE,
     )
 
@@ -298,110 +300,80 @@ internal object OfficeParser {
     fun parseOdt(data: ByteArray): BookDocument? {
         val files = readEntries(data, setOf(ODT_CONTENT, ODT_META))
         val content = files[ODT_CONTENT] ?: return null
-        val paras = odtParagraphs(BookParser.decodeText(content))
-        val chapters = BookParser.blocksToChapters(paras.map { it.toBlock() })
+        val chapters = BookParser.blocksToChapters(odtParagraphs(content))
         if (chapters.isEmpty()) return null
 
-        val meta = files[ODT_META]?.let { BookParser.decodeText(it) }
-        return BookDocument(
-            title = meta?.let { tagText(it, "dc:title") },
-            // «Первоначальный автор» — тот, кто набрал текст; dc:creator мог
-            // позже переписаться правкой чужого человека, поэтому он второй.
-            author = meta?.let {
-                tagText(it, "meta:initial-creator") ?: tagText(it, "dc:creator")
-            },
-            chapters = chapters,
-        )
+        val meta = metadata(files[ODT_META])
+        return BookDocument(meta?.title, meta?.author, chapters)
     }
 
-    fun peekOdt(data: ByteArray): BookParser.BookMeta? {
-        val meta = readEntries(data, setOf(ODT_META))[ODT_META] ?: return null
-        val text = BookParser.decodeText(meta)
-        val title = tagText(text, "dc:title")
-        val author = tagText(text, "meta:initial-creator") ?: tagText(text, "dc:creator")
-        if (title == null && author == null) return null
-        return BookParser.BookMeta(title, author)
-    }
+    fun peekOdt(data: ByteArray): BookParser.BookMeta? =
+        metadata(readEntries(data, setOf(ODT_META))[ODT_META])
 
     /** Абзацы ODT. Заголовки тут — отдельный тег `<text:h>`, а сноска
      *  (`<text:note>`) лежит ПРЯМО ВНУТРИ абзаца: её тело — часть той же
-     *  разметки. Поэтому считаем глубину заметки: пока мы внутри неё, абзацы
-     *  её тела не закрывают абзац книги, а текст идёт в заметку. */
-    private fun odtParagraphs(xml: String): List<Para> {
+     *  разметки. Пока мы внутри заметки, её абзацы идут в отдельный текст. */
+    private fun odtParagraphs(xml: ByteArray): List<BookParser.BlockParagraph> {
         val xp = parser(xml)
-        val out = ArrayList<Para>()
-        var inPara = false
+        val out = ArrayList<BookParser.BlockParagraph>()
+        var inBody = false
+        var paraDepth = 0
         var heading = false
         var noteDepth = 0
-        var inCitation = false
         val buf = StringBuilder()
         val noteBuf = StringBuilder()
         val notes = ArrayList<String>()
 
         fun flush() {
-            val text = buf.toString().replace(Regex("\\s+"), " ").trim()
+            val text = buf.toString().replace(whitespace, " ").trim()
             if (text.isNotEmpty() || notes.isNotEmpty()) {
-                out.add(Para(text, if (heading) text.takeIf { it.isNotEmpty() } else null, notes.toList()))
+                out.add(BookParser.BlockParagraph(text, text.takeIf { heading }, notes.toList()))
             }
             buf.setLength(0)
             notes.clear()
-            inPara = false
-            heading = false
+            paraDepth = 0
         }
 
-        var type = xp.eventType
-        while (type != XmlPullParser.END_DOCUMENT) {
-            when (type) {
-                XmlPullParser.START_TAG -> when (local(xp.name)) {
-                    "h" -> if (!inPara && noteDepth == 0) {
-                        inPara = true
-                        heading = true
-                        buf.setLength(0)
-                        notes.clear()
+        while (xp.next() != XmlPullParser.END_DOCUMENT) {
+            val office = xp.namespace == ODF_OFFICE
+            val tag = xp.name.takeIf { xp.namespace == ODF_TEXT }
+            when (xp.eventType) {
+                XmlPullParser.START_TAG -> when {
+                    office && xp.name == "text" -> inBody = true
+                    !inBody -> continue
+                    (office && xp.name == "annotation") || tag == "tracked-changes" ||
+                        tag == "note-citation" -> xp.skipElement()
+                    tag == "h" || tag == "p" -> if (paraDepth == 0) {
+                        paraDepth = xp.depth
+                        heading = tag == "h"
+                    } else if (noteDepth == 0) {
+                        buf.append(' ')
                     }
-                    "p" -> if (!inPara && noteDepth == 0) {
-                        inPara = true
-                        buf.setLength(0)
-                        notes.clear()
-                    }
-                    "note" -> {
-                        noteDepth++
-                        noteBuf.setLength(0)
-                    }
-                    // Метка сноски («1») — служебная: заметку называет слово
-                    // «Сноска.», а номер в текст книги не идёт.
-                    "note-citation" -> inCitation = true
-                    "line-break", "tab", "s" -> {
-                        val space = " "
-                        if (noteDepth > 0 && !inCitation) noteBuf.append(space)
-                        else if (inPara) buf.append(space)
-                    }
-                    else -> {}
+                    paraDepth == 0 -> continue
+                    tag == "note" && noteDepth == 0 -> noteDepth = xp.depth
+                    tag == "line-break" || tag == "tab" || tag == "s" ->
+                        (if (noteDepth != 0) noteBuf else buf).append(' ')
                 }
                 XmlPullParser.TEXT -> when {
-                    // Метка сноски («1») — служебная: заметку называет слово
-                    // «Сноска.», поэтому в текст книги номер не идёт.
-                    inCitation -> {}
-                    noteDepth > 0 -> noteBuf.append(xp.text)
-                    inPara -> buf.append(xp.text)
-                    else -> {}
+                    noteDepth != 0 -> noteBuf.append(xp.text)
+                    paraDepth != 0 -> buf.append(xp.text)
                 }
-                XmlPullParser.END_TAG -> when (local(xp.name)) {
-                    "note-citation" -> inCitation = false
-                    "note" -> {
-                        noteDepth--
-                        if (noteDepth == 0) {
-                            val text = noteBuf.toString().replace(Regex("\\s+"), " ").trim()
-                            if (text.isNotEmpty()) notes.add(text)
-                        }
+                XmlPullParser.END_TAG -> when {
+                    office && xp.name == "text" -> inBody = false
+                    tag == "note" && xp.depth == noteDepth -> {
+                        val text = noteBuf.toString().replace(whitespace, " ").trim()
+                        if (text.isNotEmpty()) notes.add(text)
+                        noteBuf.setLength(0)
+                        noteDepth = 0
                     }
-                    "h", "p" -> if (noteDepth == 0 && inPara) flush()
-                    else -> {}
+                    tag == "p" || tag == "h" -> when {
+                        xp.depth == paraDepth -> flush()
+                        noteDepth != 0 -> noteBuf.append(' ')
+                        paraDepth != 0 -> buf.append(' ')
+                    }
                 }
             }
-            type = xp.next()
         }
-        if (inPara) flush()
         return out
     }
 }
