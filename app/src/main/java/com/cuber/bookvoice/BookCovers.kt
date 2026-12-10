@@ -396,7 +396,7 @@ internal class BookCovers(
             // игры России»), и разбор книги делает так же (BookParser.isZip).
             // По имени мы бы прочли архив как XML и обложки не нашли.
             if (looksLikeZip(uri)) {
-                zipCover(uri)
+                zipCover(uri, name.endsWith(".epub"))
             } else {
                 when {
                     name.endsWith(".fb2") || name.endsWith(".xml") -> open(uri)?.use { fb2Cover(it) }
@@ -429,16 +429,16 @@ internal class BookCovers(
             }
             if (read == 4) buf else null
         } ?: return false
-        return head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() &&
-            (head[2] == 3.toByte() || head[2] == 5.toByte() || head[2] == 7.toByte())
+        return BookParser.isZip(head)
     }
 
     /** Обложка книги из архива. Открываем архив столько раз, сколько нужно
      *  проходов: поток из SAF не перематывается, зато каждый проход дешёвый —
      *  до первой подходящей записи. Вложенные архивы (zip в zip) не разбираем:
      *  там окажется нарисованная заглушка с названием. */
-    private fun zipCover(uri: Uri): ByteArray? {
+    private fun zipCover(uri: Uri, preferEpub: Boolean): ByteArray? {
         val again = { open(uri) }
+        if (preferEpub) epubCover(again)?.let { return it }
         // FB2 — обычный случай такого архива.
         val fb2 = zipEntry(again, { it.endsWith(".fb2") }, MAX_ZIP_BOOK_BYTES)
             // .xml берём, но не служебный из чужого архива: у epub внутри zip
@@ -448,9 +448,10 @@ internal class BookCovers(
                 { it.endsWith(".xml") && !it.startsWith("meta-inf/") },
                 MAX_ZIP_BOOK_BYTES,
             )
-        if (fb2 != null) return fb2Cover(ByteArrayInputStream(fb2))
-        val epub = zipEntry(again, { it.endsWith(".epub") }, MAX_ZIP_BOOK_BYTES) ?: return null
-        return epubCover { ByteArrayInputStream(epub) }
+        if (fb2 != null) fb2Cover(ByteArrayInputStream(fb2))?.let { return it }
+        if (!preferEpub) epubCover(again)?.let { return it }
+        val nested = zipEntry(again, { it.endsWith(".epub") }, MAX_ZIP_BOOK_BYTES) ?: return null
+        return epubCover { ByteArrayInputStream(nested) }
     }
 
     private fun open(uri: Uri): InputStream? =
