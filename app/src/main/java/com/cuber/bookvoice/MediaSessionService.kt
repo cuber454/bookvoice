@@ -15,7 +15,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.view.KeyEvent
+import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
@@ -107,6 +109,7 @@ class MediaSessionService : Service() {
      * второе уезжает в системную карточку Android 13+ пользовательской командой
      * (прежде это было PlaybackStateCompat.CustomAction).
      */
+    @OptIn(UnstableApi::class)
     private fun createMedia3Session() {
         val p = ReaderPlayer(
             main.looper,
@@ -188,7 +191,8 @@ class MediaSessionService : Service() {
             })
             .setCustomLayout(
                 listOf(
-                    CommandButton.Builder(android.R.drawable.ic_menu_close_clear_cancel)
+                    CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+                        .setCustomIconResId(android.R.drawable.ic_menu_close_clear_cancel)
                         .setDisplayName("Выход")
                         .setSessionCommand(exitCommand)
                         .build()
@@ -334,6 +338,7 @@ class MediaSessionService : Service() {
 
     /** Активность сессии: система использует её для «вернуться к плееру» (в т.ч.
      *  из карточки шторки). Переставляем, когда движок открыл другую книгу. */
+    @OptIn(UnstableApi::class)
     private fun applySessionActivity() {
         if (bookUri == null) return
         runCatching { session?.setSessionActivity(bookOpenIntent()) }
@@ -342,17 +347,11 @@ class MediaSessionService : Service() {
     /** Убрать карточку и погасить службу — без убийства процесса: место чтения
      *  и настройки дописываются на диск асинхронно (prefs.apply). */
     private fun dropCardAndStop() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 24) {
-                stopForeground(Service.STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
-        }
+        runCatching { stopForeground(Service.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 
+    @OptIn(UnstableApi::class)
     private fun buildNotification(): Notification {
         val playAction: NotificationCompat.Action
         if (playing) {

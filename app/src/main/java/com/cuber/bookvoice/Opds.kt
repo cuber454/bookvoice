@@ -13,6 +13,7 @@ import okhttp3.Request
 import java.io.IOException
 import java.net.URL
 import java.util.concurrent.TimeUnit
+import androidx.core.content.edit
 
 /**
  * Онлайн-каталоги книг в формате OPDS (v0.3.20).
@@ -311,7 +312,7 @@ object OpdsPrefs {
         val arr = JSONArray()
         list.forEach { arr.put(JSONObject().put("name", it.name).put("url", it.url)) }
         context.getSharedPreferences("reader", Context.MODE_PRIVATE)
-            .edit().putString(KEY_SOURCES, arr.toString()).apply()
+            .edit { putString(KEY_SOURCES, arr.toString()) }
     }
 
     fun hostOf(url: String): String =
@@ -789,8 +790,7 @@ object OpdsParser {
         )
     }
 
-    private fun stripBom(s: String): String =
-        if (s.isNotEmpty() && s[0] == '﻿') s.substring(1) else s
+    private fun stripBom(s: String): String = s.removePrefix("\uFEFF")
 
     /** Дочитать элемент до его закрывающего тега и вернуть текст. Считает
      *  вложенные теги (в <content> может лежать HTML), поэтому не обрывается

@@ -37,6 +37,9 @@ import com.cuber.bookvoice.databinding.ActivityCatalogBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
 import java.net.URLEncoder
+import androidx.core.content.edit
+import androidx.core.net.toUri
+import androidx.core.view.isVisible
 
 /**
  * Онлайн-каталоги книг по протоколу OPDS (v0.3.26).
@@ -195,13 +198,13 @@ class CatalogActivity(private val act: SectionActivity) {
             ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             ?.firstOrNull()?.takeIf { it.isNotBlank() }
         if (q == null) {
-            binding.root.announceForAccessibility(getString(R.string.search_voice_retry))
+            binding.root.showStatus(getString(R.string.search_voice_retry))
             return
         }
         val s = currentFeedSession()
         if (s == null) return
         // Сергей не видел введённой фразы — озвучиваем, что ищем.
-        binding.root.announceForAccessibility(getString(R.string.catalog_search_voice_announce, q))
+        binding.root.showStatus(getString(R.string.catalog_search_voice_announce, q))
         runSearch(s, q)
     }
 
@@ -243,6 +246,7 @@ class CatalogActivity(private val act: SectionActivity) {
      *  интент, с которым запущен хост (каталог его не использует). */
     fun build(container: ViewGroup, intent: Intent?) {
         binding = ActivityCatalogBinding.inflate(act.layoutInflater)
+        binding.tvTitle.markAccessibilityHeading()
         container.addView(binding.root, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         OpdsPrefs.ensureDefaults(act)
@@ -885,14 +889,14 @@ class CatalogActivity(private val act: SectionActivity) {
             if (target == null) {
                 for (i in 0 until v.childCount) {
                     val c = v.getChildAt(i)
-                    if (c.isFocusable && c.visibility == View.VISIBLE) {
+                    if (c.isFocusable && c.isVisible) {
                         target = c
                         break
                     }
                 }
             }
             if (target != null) {
-                target.announceForAccessibility(target.contentDescription ?: "")
+                target.showStatus(target.contentDescription ?: "")
             }
             TabNav.observeFocusAfter(binding.root, "возврат в корень")
         }, 350)
@@ -1279,7 +1283,7 @@ class CatalogActivity(private val act: SectionActivity) {
         val nf = s.items.count { it is OpdsItem.Folder }
         val nb = s.items.count { it is OpdsItem.Book }
         val text = getString(R.string.catalog_announce, s.title, nf, nb)
-        binding.tvTitle.announceForAccessibility(text)
+        binding.tvTitle.showStatus(text)
         return text
     }
 
@@ -1359,7 +1363,7 @@ class CatalogActivity(private val act: SectionActivity) {
         if (s.hintAnnounced) return
         if (s.items.none { it is OpdsItem.Book }) return
         s.hintAnnounced = true
-        binding.tvTitle.announceForAccessibility(getString(R.string.catalog_gesture_hint))
+        binding.tvTitle.showStatus(getString(R.string.catalog_gesture_hint))
     }
 
     // ---------------- Строки каталога ----------------
@@ -1539,7 +1543,7 @@ class CatalogActivity(private val act: SectionActivity) {
         pendingRow = addHintRow(row)
         Diag.log(act, "opds", "догружаю страницу: $url (вслух: $announce)")
         if (announce) {
-            binding.tvTitle.announceForAccessibility(row)
+            binding.tvTitle.showStatus(row)
             Diag.log(act, "opds", "говорю вслух: «$row»")
         }
         Thread {
@@ -1568,7 +1572,7 @@ class CatalogActivity(private val act: SectionActivity) {
                     if (s.nextUrl == null) {
                         val nf = s.items.count { it is OpdsItem.Folder }
                         val nb = s.items.count { it is OpdsItem.Book }
-                        binding.tvTitle.announceForAccessibility(
+                        binding.tvTitle.showStatus(
                             getString(R.string.catalog_end, nf, nb),
                         )
                     } else {
@@ -1628,7 +1632,7 @@ class CatalogActivity(private val act: SectionActivity) {
             val now = SystemClock.elapsedRealtime()
             if (now - retrySpokenAt >= RETRY_SPEAK_EVERY_MS) {
                 retrySpokenAt = now
-                binding.tvTitle.announceForAccessibility(
+                binding.tvTitle.showStatus(
                     getString(R.string.catalog_more_retrying_spoken),
                 )
                 Diag.log(act, "opds", "говорю вслух: связь пропала, пробую ещё раз")
@@ -1834,7 +1838,7 @@ class CatalogActivity(private val act: SectionActivity) {
         applyEnabled()
         finishScrollTo(0)
         if (announce) {
-            binding.tvTitle.announceForAccessibility(
+            binding.tvTitle.showStatus(
                 getString(R.string.catalog_book_announce, b.title, authorsLine),
             )
         }
@@ -2080,7 +2084,7 @@ class CatalogActivity(private val act: SectionActivity) {
 
     private fun openBrowser(url: String) {
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
         } catch (e: Exception) {
             toast(getString(R.string.catalog_link_fail, url))
         }
@@ -2091,7 +2095,7 @@ class CatalogActivity(private val act: SectionActivity) {
     /** msg3214: вместо диалога по центру — панель под шапкой, как в читалке.
      *  Показывается кнопкой 🔍 шапки, когда верхняя лента поисковая. */
     private fun searchPanelOpen(): Boolean =
-        binding.searchPanel.visibility == View.VISIBLE
+        binding.searchPanel.isVisible
 
     /** Открыть панель поиска. focusField — сразу поставить фокус в поле и поднять
      *  клавиатуру (обычный вход по 🔍); false — панель без клавиатуры. */
@@ -2150,7 +2154,7 @@ class CatalogActivity(private val act: SectionActivity) {
         val s = currentFeedSession()?.takeIf { it.searchTemplate != null } ?: return
         val q = binding.etSearch.text?.toString()?.trim().orEmpty()
         if (q.isEmpty()) {
-            binding.etSearch.announceForAccessibility(getString(R.string.catalog_search_empty))
+            binding.etSearch.showStatus(getString(R.string.catalog_search_empty))
             binding.etSearch.requestFocus()
             return
         }
@@ -2266,11 +2270,11 @@ class CatalogActivity(private val act: SectionActivity) {
                 endRecognition()
                 Diag.log(act, "voice", if (q == null) "пусто" else "услышал: $q")
                 if (q == null) {
-                    binding.root.announceForAccessibility(getString(R.string.search_voice_retry))
+                    binding.root.showStatus(getString(R.string.search_voice_retry))
                     return
                 }
                 // Введённой фразы владелец не видит — озвучиваем, что ищем.
-                binding.root.announceForAccessibility(
+                binding.root.showStatus(
                     getString(R.string.catalog_search_voice_announce, q)
                 )
                 runSearch(s, q)
@@ -2285,7 +2289,7 @@ class CatalogActivity(private val act: SectionActivity) {
                     startDialogRecognition(s)
                     return
                 }
-                binding.root.announceForAccessibility(getString(R.string.search_voice_retry))
+                binding.root.showStatus(getString(R.string.search_voice_retry))
             }
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -2453,10 +2457,12 @@ class CatalogActivity(private val act: SectionActivity) {
                 OPDS_READABLE_FORMATS.map { it.second }.toTypedArray(),
                 OPDS_READABLE_FORMATS.indexOfFirst { it.first == dlFmtKey() }.coerceAtLeast(0),
             ) { d, which ->
-                prefs.edit().putString(
-                    OpdsPrefs.KEY_DL_FMT,
-                    OPDS_READABLE_FORMATS[which].first,
-                ).apply()
+                prefs.edit {
+                    putString(
+                        OpdsPrefs.KEY_DL_FMT,
+                        OPDS_READABLE_FORMATS[which].first,
+                    )
+                }
                 d.dismiss()
                 // На странице книги большая кнопка показывает формат — обновляем её.
                 val cur = nav.lastOrNull()
@@ -2494,7 +2500,7 @@ class CatalogActivity(private val act: SectionActivity) {
             prefixes.add(tree + "/document/")
             prefixes.add(tree.replaceFirst("/tree/", "/document/"))
             if (AllFiles.granted(act)) {
-                AllFiles.resolveDir(Uri.parse(tree))?.let { d ->
+                AllFiles.resolveDir(tree.toUri())?.let { d ->
                     prefixes.add(Uri.fromFile(d).toString() + "/")
                 }
             }

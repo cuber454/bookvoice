@@ -7,7 +7,6 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/bvBg"
     android:orientation="vertical"
     android:padding="6dp">
 
@@ -35,8 +34,6 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:focusable="true"
-            android:screenReaderFocusable="true"
-            android:accessibilityHeading="true"
             android:accessibilityTraversalBefore="@id/btnBack"
             android:maxLines="1"
             android:text="@string/about_title"
@@ -52,7 +49,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:contentDescription="@string/lib_more"
-            android:text="⋮"
+            android:text="@string/overflow_menu_symbol"
             android:textSize="26sp" />
     </LinearLayout>
 

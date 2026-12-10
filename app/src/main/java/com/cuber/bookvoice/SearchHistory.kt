@@ -3,6 +3,7 @@ package com.cuber.bookvoice
 import android.content.Context
 import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
+import androidx.core.content.edit
 
 /**
  * История поиска для полей ввода (06.12.2026, просьба Сержа: «как в Android
@@ -55,12 +56,12 @@ object SearchHistory {
         val next = ArrayList<String>(MAX)
         next.add(q)
         list(c, scope).forEach { if (!it.equals(q, ignoreCase = true) && next.size < MAX) next.add(it) }
-        prefs(c).edit().putString(KEY_PREFIX + scope, next.joinToString(SEP)).apply()
+        prefs(c).edit { putString(KEY_PREFIX + scope, next.joinToString(SEP)) }
     }
 
     @Synchronized
     fun clear(c: Context, scope: String) {
-        prefs(c).edit().remove(KEY_PREFIX + scope).apply()
+        prefs(c).edit { remove(KEY_PREFIX + scope) }
     }
 
     /**

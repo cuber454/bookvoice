@@ -9,6 +9,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
+import androidx.core.net.toUri
 
 /** «Доступ ко всем файлам» (msg1170/1172): железная запись в любую папку.
  *
@@ -81,11 +82,11 @@ object AllFiles {
         }
         val attempts = listOf(
             "страница доступа приложения" to Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-                .setData(Uri.parse("package:${context.packageName}")),
+                .setData("package:${context.packageName}".toUri()),
             "общий список «Доступ ко всем файлам»" to
                 Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
             "страница приложения в настройках" to Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                .setData(Uri.parse("package:${context.packageName}")),
+                .setData("package:${context.packageName}".toUri()),
         )
         for ((what, intent) in attempts) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

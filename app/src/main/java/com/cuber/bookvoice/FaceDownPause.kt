@@ -1,5 +1,6 @@
 package com.cuber.bookvoice
 
+import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -61,7 +62,7 @@ object FaceDownPause {
     @Volatile
     private var pausedByUs = false
 
-    private var ctx: Context? = null
+    private var ctx: Application? = null
 
     private var registered = false
     private var listening = false
@@ -149,8 +150,8 @@ object FaceDownPause {
     }
 
     /** Чтение началось. */
-    fun start(c: Context) {
-        ctx = c.applicationContext
+    fun start(c: Application) {
+        ctx = c
         reading = true
         // Чтение пошло — ждать переворота вверх больше нечего: продолжение уже
         // случилось (или человек нажал «читать» сам).
@@ -165,8 +166,8 @@ object FaceDownPause {
      *  продолжение придёт именно от него — перевернут экраном вверх. Поэтому
      *  отличаем нашу паузу от чужой по флагу движка: чужая (кнопкой, гарнитурой)
      *  снимает сторожа, наша — остаётся ждать. */
-    fun stop(c: Context) {
-        ctx = c.applicationContext
+    fun stop(c: Application) {
+        ctx = c
         reading = false
         if (!ReaderEngine.pausedByFaceDown) pausedByUs = false
         apply()

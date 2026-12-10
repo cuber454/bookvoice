@@ -45,6 +45,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.doOnAttach
+import androidx.core.view.doOnDetach
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.cuber.bookvoice.databinding.ActivityMainBinding
@@ -57,6 +59,9 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.core.content.edit
+import androidx.core.net.toUri
+import androidx.core.view.isVisible
 
 class MainActivity : AppCompatActivity(), ReaderEngine.Host {
 
@@ -379,7 +384,8 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
 
     override fun onToast(msg: String) = toast(msg)
 
-    override fun onAnnounce(text: String) {        binding.sentenceList.announceForAccessibility(text)
+    override fun onAnnounce(text: String) {
+        binding.sentenceList.showStatus(text)
     }
 
     override fun onSpeedUiRefresh() {
@@ -453,7 +459,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             // Имя книги помним и в настройках (29.09.2026): словарю оно нужно,
             // чтобы предложить «правило только для этой книги» даже после того,
             // как процесс читалки закрылся (сам ReaderEngine имя не хранит).
-            prefs.edit().putString(KEY_LAST_BOOK_NAME, v).apply()
+            prefs.edit { putString(KEY_LAST_BOOK_NAME, v) }
         }
 
     /** Почему последняя книга не открылась, словами — для журнала (28.09.2026).
@@ -505,6 +511,9 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         // чтобы скорость/голос менялись сразу, без перезапуска книги.
         active = this
         binding = ActivityMainBinding.inflate(layoutInflater)
+        binding.tvHeader.markAccessibilityHeading()
+        ViewCompat.setScreenReaderFocusable(binding.tvHeaderAuthor, true)
+        binding.tvVoiceTitle.markAccessibilityHeading()
         setContentView(binding.root)
         // SDK 36: окно edge-to-edge — прижимаем корень к безопасной зоне, иначе
         // шапка читалки уедет под статус-бар, нижние кнопки — под жестовую зону.
@@ -776,7 +785,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                 ReaderEngine.savePosition()
                 ReaderEngine.close()
             }
-            ReaderEngine.attach(this)
+            ReaderEngine.attach(application)
             ReaderEngine.host = this
             // Название книги из записи в шапку — до показа окна (msg1725/1736).
             restoreEngineAndVoice()
@@ -855,7 +864,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         // переключают в окне «Чтение по ролям» (оно встаёт поверх читалки).
         // Строки и галочку берём из настроек заново: иначе панель показывала бы
         // прежний режим, и следующее касание галочки переключало бы его не туда.
-        if (binding.voicePanel.visibility == View.VISIBLE) voicePicker?.refresh()
+        if (binding.voicePanel.isVisible) voicePicker?.refresh()
         // msg5220: имена и короткие подписи четырёх кнопок читалки — по их
         // текущим действиям (вернулись из читалки после долгого нажатия —
         // переименовываем).
@@ -931,7 +940,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                             "выбранный движок $savedEngine не поднялся — подменять не буду: " +
                                 "говорю словами, выбор оставляю в силе"
                         )
-                        binding.sentenceList.announceForAccessibility(TtsHealth.stopText(this))
+                        binding.sentenceList.showStatus(TtsHealth.stopText(this))
                     }
                 }
             }
@@ -962,7 +971,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             return
         }
         currentUri = u
-        val bookUri = Uri.parse(u)
+        val bookUri = u.toUri()
         currentName = bookNameOf(bookUri)
         // 30.09.2026: имя книги — ключ книжных правил и книжных знаков реплики.
         // Пишем его в журнал: пустое имя ломало их молча, и по журналу это не
@@ -1011,7 +1020,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         }
         // msg2093: книга открывается на сохранённом месте (не по явному переходу
         // из цитаты) — вооружаем откат при старте. Внутри openBook, после разбора.
-        openBook(Uri.parse(u), ch, s, rewindOnOpen = !explicit)
+        openBook(u.toUri(), ch, s, rewindOnOpen = !explicit)
         // msg1725/1721/1736: заголовок книги — в шапке с ПЕРВОГО кадра. Пока файл
         // разбирается, у окна нет своего имени, и при показе скринридер объявляет
         // имя приложения («BookVoice»); поздний фокус (после разбора) не перебивает,
@@ -1057,7 +1066,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
      *  как звучал, а окно показывает место, где книга сейчас. Заголовок в шапке
      *  и имя окна — название живой книги, с первого кадра (msg1725/1736). */
     private fun rejoinLiveReading() {
-        ReaderEngine.attach(this)
+        ReaderEngine.attach(application)
         ReaderEngine.host = this
         headerAnnouncedAtOpen = true
         // 07.10.2026, жалоба Сержа «стоит „скрывать системные кнопки, пока
@@ -1232,7 +1241,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             "нет доступа ко всем файлам — книга не открылась; адрес: $currentUri"
         )
         toast(reason)
-        binding.tvHeader.announceForAccessibility(reason)
+        binding.tvHeader.showStatus(reason)
         // Пауза — чтобы объявление успело начаться: экран настроек забирает звук.
         binding.tvHeader.postDelayed({
             AllFiles.openSettings(this)
@@ -1274,7 +1283,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                 val longLoadText =
                     if (looksLikePdf(uri)) getString(R.string.long_load_pdf_speech)
                     else getString(R.string.long_load_speech)
-                binding.tvHeader.announceForAccessibility(longLoadText)
+                binding.tvHeader.showStatus(longLoadText)
                 Vibra.confirm(this)
                 // msg2849: сработал блок «подождите» — загрузка точно была
                 // долгой; по готовности книги добавим звуковой «готово».
@@ -1531,7 +1540,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                         if (book != null && !isFinishing && !playing) {
                             Diag.log(this, "focus", "книга догрузилась — говорю название: «$titleForReady»")
                             setReaderHeader(titleForReady, book?.author)
-                            binding.tvHeader.announceForAccessibility(titleForReady)
+                            binding.tvHeader.showStatus(titleForReady)
                         }
                     }, 450)
                 }
@@ -2278,11 +2287,11 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             val now = SystemClock.uptimeMillis()
             if (now - lastFontAnnounceAt < FONT_ANNOUNCE_MS) return
             lastFontAnnounceAt = now
-            binding.sentenceList.announceForAccessibility(sp.toString())
+            binding.sentenceList.showStatus(sp.toString())
             return
         }
         lastFontAnnounceAt = 0L
-        binding.sentenceList.announceForAccessibility(
+        binding.sentenceList.showStatus(
             when (sp) {
                 BookFont.MIN -> getString(R.string.book_font_min)
                 BookFont.MAX -> getString(R.string.book_font_max)
@@ -2381,7 +2390,13 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
      *  выбирается в Настройках → «Жесты». Двухпальцевые вверх/вниз остаются
      *  прокруткой списка — их не перехватываем. */
     private fun installSwipe() {
-        val vt = VelocityTracker.obtain()
+        var velocityTracker: VelocityTracker? = null
+        binding.sentenceList.doOnAttach { list ->
+            list.doOnDetach {
+                velocityTracker?.recycle()
+                velocityTracker = null
+            }
+        }
         var downX = 0f
         var downY = 0f
         var multi = false
@@ -2404,8 +2419,8 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                     pageDrag = false
                     pinchedInGesture = false
                     gestureDown = e.downTime
-                    vt.clear()
-                    vt.addMovement(e)
+                    velocityTracker?.recycle()
+                    velocityTracker = VelocityTracker.obtain().also { it.addMovement(e) }
                     false
                 }
                 MotionEvent.ACTION_MOVE,
@@ -2433,7 +2448,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                         ) {
                             scrollDragDown = e.downTime
                         }
-                        vt.addMovement(e)
+                        velocityTracker?.addMovement(e)
                         false
                     }
                 }
@@ -2447,16 +2462,19 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                         if (!pinchedInGesture) {
                             binding.sentenceList.flip(if (e.y < downY) 1 else -1)
                         }
-                        vt.clear()
+                        velocityTracker?.recycle()
+                        velocityTracker = null
                         true
                     } else {
-                        vt.addMovement(e)
-                        vt.computeCurrentVelocity(1000)
-                        val vx = vt.xVelocity
-                        val vy = vt.yVelocity
+                        val tracker = velocityTracker ?: return@setOnTouchListener false
+                        tracker.addMovement(e)
+                        tracker.computeCurrentVelocity(1000)
+                        val vx = tracker.xVelocity
+                        val vy = tracker.yVelocity
+                        tracker.recycle()
+                        velocityTracker = null
                         val dx = e.x - downX
                         val dy = e.y - downY
-                        vt.clear()
                         // Горизонтальный быстрый свайп. Одним пальцем — только когда
                         // экранный диктор выключен (включённый сам забирает одиночные
                         // свайпы, и до нас они не дойдут как полноценный жест).
@@ -2500,7 +2518,8 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     pageDrag = false
-                    vt.clear()
+                    velocityTracker?.recycle()
+                    velocityTracker = null
                     false
                 }
                 else -> false
@@ -2921,34 +2940,34 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             STEP_CHAPTER -> level(prev)
             else -> if (prev) G_PREV_SENT else G_NEXT_SENT
         }
-        val e = prefs.edit()
-        e.putString(KEY_BTN_PREV_SENT, byStep(true))
-        e.putString(KEY_BTN_NEXT_SENT, byStep(false))
-        e.putString(KEY_BTN_PREV_CH, level(true))
-        e.putString(KEY_BTN_NEXT_CH, level(false))
-        // Свайп «глава» означал «по режиму» — разворачиваем в конкретный уровень,
-        // иначе после обновления он бы молча сменил смысл.
-        for (k in listOf(KEY_GESTURE_LEFT, KEY_GESTURE_RIGHT)) {
-            when (prefs.getString(k, null)) {
-                G_PREV_CH -> e.putString(k, level(true))
-                G_NEXT_CH -> e.putString(k, level(false))
+        prefs.edit {
+            putString(KEY_BTN_PREV_SENT, byStep(true))
+            putString(KEY_BTN_NEXT_SENT, byStep(false))
+            putString(KEY_BTN_PREV_CH, level(true))
+            putString(KEY_BTN_NEXT_CH, level(false))
+            // Свайп «глава» означал «по режиму» — разворачиваем в конкретный уровень,
+            // иначе после обновления он бы молча сменил смысл.
+            for (k in listOf(KEY_GESTURE_LEFT, KEY_GESTURE_RIGHT)) {
+                when (prefs.getString(k, null)) {
+                    G_PREV_CH -> putString(k, level(true))
+                    G_NEXT_CH -> putString(k, level(false))
+                }
             }
+            // Конструктор экрана: пары → по одной кнопке.
+            putBoolean(KEY_UI_PREV_SENT, prefs.getBoolean(KEY_UI_SENT, true))
+            putBoolean(KEY_UI_NEXT_SENT, prefs.getBoolean(KEY_UI_SENT, true))
+            putBoolean(KEY_UI_PREV_CH, prefs.getBoolean(KEY_UI_CHAPTERS, true))
+            putBoolean(KEY_UI_NEXT_CH, prefs.getBoolean(KEY_UI_CHAPTERS, true))
+            // msg5230: у «главы» на гарнитуре уровень жил в KEY_CH_NAV, пока шаг не
+            // переехал в сам пункт списка (msg5295). Мелкие значения (предложение/
+            // абзац) движок и раньше вёл как обычные главы — записываем это прямо,
+            // чтобы перенос шага гарнитуры (migrateHeadsetStep) взял то, что человек
+            // действительно слышит, а не выбор, которого у «главы» нет.
+            if (chMode != CH_NAV_MAJOR && chMode != CH_NAV_CHAPTERS && chMode != CH_NAV_ALL) {
+                putString(KEY_CH_NAV, CH_NAV_CHAPTERS)
+            }
+            putBoolean(KEY_BTN_MIGRATED, true)
         }
-        // Конструктор экрана: пары → по одной кнопке.
-        e.putBoolean(KEY_UI_PREV_SENT, prefs.getBoolean(KEY_UI_SENT, true))
-        e.putBoolean(KEY_UI_NEXT_SENT, prefs.getBoolean(KEY_UI_SENT, true))
-        e.putBoolean(KEY_UI_PREV_CH, prefs.getBoolean(KEY_UI_CHAPTERS, true))
-        e.putBoolean(KEY_UI_NEXT_CH, prefs.getBoolean(KEY_UI_CHAPTERS, true))
-        // msg5230: у «главы» на гарнитуре уровень жил в KEY_CH_NAV, пока шаг не
-        // переехал в сам пункт списка (msg5295). Мелкие значения (предложение/
-        // абзац) движок и раньше вёл как обычные главы — записываем это прямо,
-        // чтобы перенос шага гарнитуры (migrateHeadsetStep) взял то, что человек
-        // действительно слышит, а не выбор, которого у «главы» нет.
-        if (chMode != CH_NAV_MAJOR && chMode != CH_NAV_CHAPTERS && chMode != CH_NAV_ALL) {
-            e.putString(KEY_CH_NAV, CH_NAV_CHAPTERS)
-        }
-        e.putBoolean(KEY_BTN_MIGRATED, true)
-        e.apply()
     }
 
     /** msg5295: уровень «главы» кнопки гарнитуры переехал из отдельной настройки
@@ -2967,14 +2986,14 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             CH_NAV_ALL -> HS_HEADER
             else -> HS_CHAPTER
         }
-        val e = prefs.edit()
-        for (key in listOf(KEY_HS_PREV, KEY_HS_NEXT)) {
-            if ((prefs.getString(key, HS_SENTENCE) ?: HS_SENTENCE) == HS_CHAPTER) {
-                e.putString(key, level)
+        prefs.edit {
+            for (key in listOf(KEY_HS_PREV, KEY_HS_NEXT)) {
+                if ((prefs.getString(key, HS_SENTENCE) ?: HS_SENTENCE) == HS_CHAPTER) {
+                    putString(key, level)
+                }
             }
+            putBoolean(KEY_HS_MIGRATED, true)
         }
-        e.putBoolean(KEY_HS_MIGRATED, true)
-        e.apply()
     }
 
     private fun goTo(ch: Int, s: Int) {
@@ -3077,7 +3096,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             if (!playWantedWhileLoading) {
                 playWantedWhileLoading = true
                 Diag.log(this, "activity", "play: книга ещё не готова — старт по готовности (msg2679)")
-                binding.btnPlayPause.announceForAccessibility(
+                binding.btnPlayPause.showStatus(
                     "Книга ещё открывается, чтение начнётся само"
                 )
             }
@@ -3134,7 +3153,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
     private fun blockIfTtsBroken(): Boolean {
         val a = ttsProblem() ?: return false
         Diag.log(this, "tts", "чтение не начинаю: синтезатор непригоден (${a.problem}) — открываю выбор голоса")
-        binding.tvHeader.announceForAccessibility(TtsHealth.text(this, a))
+        binding.tvHeader.showStatus(TtsHealth.text(this, a))
         TtsHealth.reset()
         if (binding.voicePanel.visibility != View.VISIBLE) toggleVoicePanel()
         return true
@@ -3357,12 +3376,12 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             // Своя скорость книги: сохраняем в запись книги.
             savePerBook(perBookEngine, perBookVoice, rate)
         } else {
-            prefs.edit().putFloat(KEY_SPEED, rate).apply()
+            prefs.edit { putFloat(KEY_SPEED, rate) }
         }
         if (player.isReady) player.speed = rate
         refreshSpeedValue()
         updateStats() // «Прочитано/осталось» пересчитывается под новую скорость.
-        if (!playing) binding.tvSpeed.announceForAccessibility(speedText(rate))
+        if (!playing) binding.tvSpeed.showStatus(speedText(rate))
     }
 
     internal fun updatePosition() {
@@ -3442,7 +3461,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (now - lastScrubAt < SCRUB_ANNOUNCE_MS) return
         lastScrubPct = pct
         lastScrubAt = now
-        binding.sentenceList.announceForAccessibility("$pct%")
+        binding.sentenceList.showStatus("$pct%")
     }
 
     /** Индексы для перемотки и статистики: начало каждой главы и слова по
@@ -3510,8 +3529,9 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         val totalWords = cumWords.getOrNull(total) ?: readWords
         val remainWords = (totalWords - readWords).coerceAtLeast(0L)
         val pct = readPercent()
-        binding.tvStats.text =
-            "Прочитано ~${fmtMin(readWords / wpm)}, осталось ~${fmtMin(remainWords / wpm)} ($pct%)"
+        binding.tvStats.text = getString(
+            R.string.reader_time_statistics, fmtMin(readWords / wpm), fmtMin(remainWords / wpm), pct,
+        )
         // msg4377 (диагностика): Сергей сравнил «в полке 2%, а в книжке 3%».
         // В журнал пишем КАЖДУЮ смену процента на экране — тогда видно, что
         // именно показывала книга в тот момент, когда полка показывала другое.
@@ -3658,7 +3678,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             var size = ""
             val u = currentUri.orEmpty()
             if (u.startsWith("file://")) {
-                val f = runCatching { File(Uri.parse(u).path ?: "") }.getOrNull()
+                val f = runCatching { File(u.toUri().path ?: "") }.getOrNull()
                 if (f?.isFile == true) size = ", " + fmtKb(f.length())
             } else if (u.startsWith("content://")) {
                 size = contentSizeLabel(u)
@@ -3682,7 +3702,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR) &&
             now.get(java.util.Calendar.DAY_OF_YEAR) == then.get(java.util.Calendar.DAY_OF_YEAR)
         ) return "вчера"
-        val f = java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale("ru"))
+        val f = java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale.forLanguageTag("ru"))
         return f.format(java.util.Date(ms))
     }
 
@@ -3693,7 +3713,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
     /** Размер content://-файла через провайдер; пусто, если не сказал. */
     private fun contentSizeLabel(u: String): String = runCatching {
         val cur = contentResolver.query(
-            Uri.parse(u), arrayOf(android.provider.OpenableColumns.SIZE), null, null, null,
+            u.toUri(), arrayOf(android.provider.OpenableColumns.SIZE), null, null, null,
         ) ?: return ""
         cur.use { if (it.moveToFirst() && !it.isNull(0)) ", " + fmtKb(it.getLong(0)) else "" }
     }.getOrDefault("")
@@ -3760,7 +3780,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             body.isBlank() -> head
             else -> "$head. $body"
         }
-        if (txt.isNotBlank()) binding.sentenceList.announceForAccessibility(txt)
+        if (txt.isNotBlank()) binding.sentenceList.showStatus(txt)
     }
 
     // ---------------- Поиск по книге ----------------
@@ -3828,10 +3848,10 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
     }
 
     private fun searchPanelOpen(): Boolean =
-        binding.searchPanel.visibility == View.VISIBLE
+        binding.searchPanel.isVisible
 
     private fun voicePanelOpen(): Boolean =
-        binding.voicePanel.visibility == View.VISIBLE
+        binding.voicePanel.isVisible
 
     private fun openSearchPanel(focusField: Boolean) {
         if (book == null) return
@@ -3877,7 +3897,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             searchCurrent = -1
             searchQuery = ""
             Diag.log(this, "search", "пуск поиска: в поле пусто — прошу ввести слово")
-            binding.etSearch.announceForAccessibility(getString(R.string.search_empty_hint))
+            binding.etSearch.showStatus(getString(R.string.search_empty_hint))
             binding.etSearch.requestFocus()
             return
         }
@@ -3906,7 +3926,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             // пустым) — молчать нельзя: скажем то же, что и «Найти» с пустым
             // полем.
             Diag.log(this, "search", "поиск: запрос пустой (голосовый ввод ничего не принёс)")
-            binding.sentenceList.announceForAccessibility(getString(R.string.search_empty_hint))
+            binding.sentenceList.showStatus(getString(R.string.search_empty_hint))
             return
         }
         val gen = ++searchGen
@@ -3931,7 +3951,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         // висело бы два голоса подряд.
         val slowFuse = Runnable {
             if (gen == searchGen && searchRunning) {
-                binding.sentenceList.announceForAccessibility(
+                binding.sentenceList.showStatus(
                     getString(R.string.search_started, needle)
                 )
             }
@@ -3961,7 +3981,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                 )
                 if (found.isEmpty()) {
                     binding.tvSearchResult.text = getString(R.string.search_none)
-                    binding.sentenceList.announceForAccessibility(
+                    binding.sentenceList.showStatus(
                         getString(R.string.search_none_for, needle)
                     )
                     return@post
@@ -3984,7 +4004,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         goTo(m.first, m.second)
         updateSearchCounter()
         if (wasPlaying) return
-        binding.sentenceList.announceForAccessibility(searchCounterText())
+        binding.sentenceList.showStatus(searchCounterText())
         if (prefs.getBoolean(KEY_SEARCH_PLAY, true)) {
             handler.postDelayed({
                 if (!playing && book != null) requestStart()
@@ -4005,13 +4025,13 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
     private fun stepSearch(delta: Int) {
         if (searchRunning) {
             Diag.log(this, "search", "«Далее» во время прохода — говорю „ещё ищу“")
-            binding.sentenceList.announceForAccessibility(getString(R.string.search_wait))
+            binding.sentenceList.showStatus(getString(R.string.search_wait))
             return
         }
         val q = SearchMatch.normalizeNeedle(binding.etSearch.text?.toString().orEmpty())
         if (q.isEmpty()) {
             Diag.log(this, "search", "«Далее»: поле пустое — прошу ввести слово")
-            binding.etSearch.announceForAccessibility(getString(R.string.search_empty_hint))
+            binding.etSearch.showStatus(getString(R.string.search_empty_hint))
             binding.etSearch.requestFocus()
             return
         }
@@ -4023,7 +4043,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         }
         if (searchMatches.isEmpty()) {
             Diag.log(this, "search", "«Далее»: «$q» уже искали, совпадений нет")
-            binding.sentenceList.announceForAccessibility(
+            binding.sentenceList.showStatus(
                 getString(R.string.search_none_for, q)
             )
             return
@@ -4203,7 +4223,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
      *  (или движок не смог): об этом честно говорим, поиск не запускаем. */
     private fun applyVoiceWord(word: String?) {
         if (word == null) {
-            binding.sentenceList.announceForAccessibility(getString(R.string.search_voice_retry))
+            binding.sentenceList.showStatus(getString(R.string.search_voice_retry))
             return
         }
         if (book == null) return
@@ -4248,7 +4268,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (key.isEmpty()) return
         val arr = JSONArray()
         for (b in list) arr.put(JSONObject().put("ch", b.chapter).put("s", b.sentence).put("t", b.label))
-        prefs.edit().putString(key, arr.toString()).apply()
+        prefs.edit { putString(key, arr.toString()) }
     }
 
     private fun findBookmark(list: List<Bm>, ch: Int, s: Int): Bm? =
@@ -4554,7 +4574,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                 actions.add(getString(R.string.quick_unpin_this) to {
                     setQuickPin(pinnedIndex, null)
                     rebuildQuickPanel()
-                    binding.sentenceList.announceForAccessibility(getString(R.string.quick_unpinned))
+                    binding.sentenceList.showStatus(getString(R.string.quick_unpinned))
                 })
             }
         }
@@ -4627,7 +4647,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                 setOnClickListener {
                     dlg?.dismiss()
                     if (now) {
-                        binding.tvHeader.announceForAccessibility(
+                        binding.tvHeader.showStatus(
                             getString(R.string.reader_parse_same)
                         )
                     } else {
@@ -4651,7 +4671,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             setPadding(dp2px(8f), dp2px(10f), dp2px(8f), dp2px(4f))
             isClickable = true
             isFocusable = true
-            setOnClickListener { announceForAccessibility(getString(R.string.reader_parse_hint)) }
+            setOnClickListener { showStatus(getString(R.string.reader_parse_hint)) }
         }
         ViewCompat.setScreenReaderFocusable(meaning, true)
         column.addView(meaning, LinearLayout.LayoutParams(
@@ -4692,15 +4712,15 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             this, uri,
             if (asFile) ParsePrefs.MODE_FILE else ParsePrefs.MODE_RULES,
         )
-        runCatching { BookCache.remove(this, Uri.parse(uri)) }
+        runCatching { BookCache.remove(this, uri.toUri()) }
         Diag.log(
             this, "ui",
             if (asFile) "разбор книги: читаю как в файле" else "разбор книги: разбираю по правилам",
         )
-        binding.tvHeader.announceForAccessibility(
+        binding.tvHeader.showStatus(
             getString(if (asFile) R.string.reader_parse_revert_done else R.string.reader_parse_again_doing)
         )
-        openBook(Uri.parse(uri), chapterIdx, sentenceIdx)
+        openBook(uri.toUri(), chapterIdx, sentenceIdx)
     }
 
     // ---------------- msg3081+: панель быстрого доступа (пять кнопок-ячеек) ----------------
@@ -4734,13 +4754,13 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
     private fun quickPanelVisible(): Boolean = prefs.getBoolean(KEY_QUICK_PANEL, false)
 
     private fun setQuickPanelVisible(v: Boolean) {
-        prefs.edit().putBoolean(KEY_QUICK_PANEL, v).apply()
+        prefs.edit { putBoolean(KEY_QUICK_PANEL, v) }
     }
 
     private fun quickPinUri(i: Int): String? = prefs.getString(KEY_QUICK_PIN + i, null)
 
     private fun setQuickPin(i: Int, uri: String?) {
-        prefs.edit().putString(KEY_QUICK_PIN + i, uri).apply()
+        prefs.edit { putString(KEY_QUICK_PIN + i, uri) }
     }
 
     /** На какой кнопке закреплена книга (или null — не закреплена). */
@@ -4753,13 +4773,13 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         setQuickPanelVisible(show)
         if (show) {
             if (!rebuildQuickPanel()) {
-                binding.sentenceList.announceForAccessibility(getString(R.string.quick_empty))
+                binding.sentenceList.showStatus(getString(R.string.quick_empty))
             } else {
-                binding.sentenceList.announceForAccessibility(getString(R.string.quick_panel_cd))
+                binding.sentenceList.showStatus(getString(R.string.quick_panel_cd))
             }
         } else {
             binding.quickPanel.visibility = View.GONE
-            binding.sentenceList.announceForAccessibility(getString(R.string.quick_hide))
+            binding.sentenceList.showStatus(getString(R.string.quick_hide))
         }
     }
 
@@ -4815,7 +4835,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             any = true
             val title = cell.title ?: "?"
             btn.visibility = View.VISIBLE
-            btn.text = (i + 1).toString()
+            btn.text = getString(R.string.quick_access_button_number, i + 1)
             // msg3146: озвучиваем ячейку названием книги — без служебного префикса
             // «Быстрый доступ, кнопка N» (скринридер и так сообщает, что это кнопка).
             // msg3170: но у закреплённой книги признак «закреплено» обязан остаться —
@@ -4836,7 +4856,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         val cell = quickCells[index]
         val uri = cell.uri ?: return
         if (uri == currentUri) {
-            binding.sentenceList.announceForAccessibility(getString(R.string.quick_already_open))
+            binding.sentenceList.showStatus(getString(R.string.quick_already_open))
             return
         }
         if (book == null) return
@@ -4849,7 +4869,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (book != null) ReaderEngine.savePosition()
         val rec = BookStore.byUri(this, uri)
         openBook(
-            Uri.parse(uri),
+            uri.toUri(),
             rec?.chapter ?: 0,
             rec?.sentence ?: 0,
             rewindOnOpen = (rec?.lastOpenedAt ?: 0L) > 0L,
@@ -4865,14 +4885,14 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (cell.pinned) {
             setQuickPin(index, null)
             rebuildQuickPanel()
-            binding.sentenceList.announceForAccessibility(getString(R.string.quick_unpinned))
+            binding.sentenceList.showStatus(getString(R.string.quick_unpinned))
         } else {
             // Та же книга уже закреплена за другой кнопкой — снять старый пин,
             // чтобы книги не было в двух ячейках разом.
             quickPinnedIndex(uri)?.let { setQuickPin(it, null) }
             setQuickPin(index, uri)
             rebuildQuickPanel()
-            binding.sentenceList.announceForAccessibility(getString(R.string.quick_pinned_to, index + 1))
+            binding.sentenceList.showStatus(getString(R.string.quick_pinned_to, index + 1))
         }
     }
 
@@ -4887,7 +4907,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         }
         setQuickPin(free, u)
         rebuildQuickPanel()
-        binding.sentenceList.announceForAccessibility(getString(R.string.quick_pinned_to, free + 1))
+        binding.sentenceList.showStatus(getString(R.string.quick_pinned_to, free + 1))
     }
 
     /** msg2567: подпись пункта «Таймер сна» в ⋮-меню читалки. Показывает
@@ -5062,13 +5082,13 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
     private fun switchToVoiceOfLang(v: android.speech.tts.Voice) {
         val name = v.name
         voiceName = name
-        prefs.edit()
-            .putString(KEY_VOICE, name)
-            .putString(KEY_VOICE_LANG, VoicePick.codeOf(v))
-            .apply()
+        prefs.edit {
+                putString(KEY_VOICE, name)
+                .putString(KEY_VOICE_LANG, VoicePick.codeOf(v))
+            }
         player.selectVoice(name)
         Diag.log(this, "tts", "язык книги: поставил голос ${VoicePick.voiceLabel(v)}")
-        binding.tvHeader.announceForAccessibility("Голос: ${VoicePick.voiceLabel(v)}")
+        binding.tvHeader.showStatus("Голос: ${VoicePick.voiceLabel(v)}")
     }
 
     /** Ответ на вопрос о языке получен — продолжаем, как начали бы без вопроса. */
@@ -5082,7 +5102,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         titleAfterLangAsk = null
         if (!title.isNullOrBlank()) {
             setReaderHeader(title, book?.author)
-            binding.tvHeader.announceForAccessibility(title)
+            binding.tvHeader.showStatus(title)
         }
         if (!prefs.getBoolean(KEY_AUTO_START, true)) return
         if (isFinishing || book == null || playing) return
@@ -5138,59 +5158,59 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
      *  меняла (voicePanelDirty). */
     private fun persistGlobalProfile() {
         if (!player.isReady) return
-        val e = prefs.edit()
-        val eng = player.enginePackage
-        if (player.engineChosenByUser) {
-            if (eng != null) e.putString(KEY_ENGINE, eng) else e.remove(KEY_ENGINE)
-        } else {
-            // 17.11.2026, журнал тестера 18:02 и 18:20: её движок молчал,
-            // лестница отказов подставила `org.nobody.multitts`, человек закрыл
-            // панель — и подменённый движок становился её выбором навсегда.
-            // В настройках живёт только то, что выбрал человек.
-            Diag.log(
-                this, "tts",
-                "не сохраняю движок ${eng ?: "системный"}: его подставила лестница " +
-                    "отказов, а не человек"
-            )
-        }
-        val list = player.voices
-        val vc = voiceName?.takeIf { list.any { v -> v.name == it } }
-        if (!player.voiceChosenByUser) {
-            Diag.log(
-                this, "tts",
-                "не сохраняю голос ${vc ?: voiceName ?: "не назван"}: его подобрал " +
-                    "движок, а не человек"
-            )
-        } else if (vc != null) {
-            e.putString(KEY_VOICE, vc)
-            // #70: вместе с глобальным голосом помним и его язык — иначе строка
-            // «Язык» в Настройках осталась бы от прежнего голоса.
-            // 29.10.2026 (жалоба по скриншоту: «язык русский, а голос
-            // белорусский»): раньше язык не переписывался, если он не совпадал с
-            // прежним выбором, и настройки хранили пару «ru + белорусский голос».
-            // Выбранный голос КОНКРЕТНЕЕ языка-фильтра, поэтому его язык и
-            // записываем — всегда.
-            list.firstOrNull { it.name == vc }?.let { v ->
-                e.putString(KEY_VOICE_LANG, VoicePick.codeOf(v))
+        prefs.edit {
+            val eng = player.enginePackage
+            if (player.engineChosenByUser) {
+                if (eng != null) putString(KEY_ENGINE, eng) else remove(KEY_ENGINE)
+            } else {
+                // 17.11.2026, журнал тестера 18:02 и 18:20: её движок молчал,
+                // лестница отказов подставила `org.nobody.multitts`, человек закрыл
+                // панель — и подменённый движок становился её выбором навсегда.
+                // В настройках живёт только то, что выбрал человек.
+                Diag.log(
+                    this@MainActivity, "tts",
+                    "не сохраняю движок ${eng ?: "системный"}: его подставила лестница " +
+                        "отказов, а не человек"
+                )
             }
+            val list = player.voices
+            val vc = voiceName?.takeIf { list.any { v -> v.name == it } }
+            if (!player.voiceChosenByUser) {
+                Diag.log(
+                    this@MainActivity, "tts",
+                    "не сохраняю голос ${vc ?: voiceName ?: "не назван"}: его подобрал " +
+                        "движок, а не человек"
+                )
+            } else if (vc != null) {
+                putString(KEY_VOICE, vc)
+                // #70: вместе с глобальным голосом помним и его язык — иначе строка
+                // «Язык» в Настройках осталась бы от прежнего голоса.
+                // 29.10.2026 (жалоба по скриншоту: «язык русский, а голос
+                // белорусский»): раньше язык не переписывался, если он не совпадал с
+                // прежним выбором, и настройки хранили пару «ru + белорусский голос».
+                // Выбранный голос КОНКРЕТНЕЕ языка-фильтра, поэтому его язык и
+                // записываем — всегда.
+                list.firstOrNull { it.name == vc }?.let { v ->
+                    putString(KEY_VOICE_LANG, VoicePick.codeOf(v))
+                }
+            }
+            // msg3550: по пустому списку настройку не стираем — «ещё не знаю» ≠
+            // «голоса нет»; иначе закрытие панели в неудачный момент сносило
+            // выбранный голос из настроек насовсем.
+            // 17.11.2026: НЕ стираем KEY_VOICE и когда голос просто не нашёлся в
+            // списке. Список движка приезжает с задержкой, и в её журнале
+            // (18:11, 18:15) закрытие панели сносило выбранный голос, после чего
+            // читалка говорила первым голосом подряд — даже суахили. Пропавший из
+            // списка голос — это «подождем», а не «забудем».
+            else if (voiceName != null) {
+                Diag.log(
+                    this@MainActivity, "tts",
+                    "голос «$voiceName» сейчас не в списке движка (список мог " +
+                        "опоздать) — настройку не трогаю"
+                )
+            }
+            putFloat(KEY_SPEED, player.speed)
         }
-        // msg3550: по пустому списку настройку не стираем — «ещё не знаю» ≠
-        // «голоса нет»; иначе закрытие панели в неудачный момент сносило
-        // выбранный голос из настроек насовсем.
-        // 17.11.2026: НЕ стираем KEY_VOICE и когда голос просто не нашёлся в
-        // списке. Список движка приезжает с задержкой, и в её журнале
-        // (18:11, 18:15) закрытие панели сносило выбранный голос, после чего
-        // читалка говорила первым голосом подряд — даже суахили. Пропавший из
-        // списка голос — это «подождем», а не «забудем».
-        else if (voiceName != null) {
-            Diag.log(
-                this, "tts",
-                "голос «$voiceName» сейчас не в списке движка (список мог " +
-                    "опоздать) — настройку не трогаю"
-            )
-        }
-        e.putFloat(KEY_SPEED, player.speed)
-        e.apply()
     }
 
     /** Галочку «Запомнить для этой книги» сняли — свой голос забываем и
@@ -5250,7 +5270,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (a == null) {
             selAnchor = here
             adapter.setSelectionAnchor(here.chapter, here.sentence)
-            binding.sentenceList.announceForAccessibility(getString(R.string.sel_anchor_start))
+            binding.sentenceList.showStatus(getString(R.string.sel_anchor_start))
         } else {
             showSelectionWindow(a, here)
         }
@@ -5310,7 +5330,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         val text = buildSelectionText(start, end)
         if (count == 0 || text.isBlank()) {
             finishSelection()
-            binding.sentenceList.announceForAccessibility(getString(R.string.sel_empty))
+            binding.sentenceList.showStatus(getString(R.string.sel_empty))
             return
         }
         // Подсветить весь диапазон — теперь он виден целиком, даже если кусок
@@ -5930,7 +5950,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
      *  чтение книги), строки движок/язык/голос, ползунки скорости/тона/громкости
      *  и галочка «Запомнить для этой книги» (#102). Тот же код, что в Настройках. */
     private fun toggleVoicePanel() {
-        if (binding.voicePanel.visibility == View.VISIBLE) {
+        if (binding.voicePanel.isVisible) {
             hideVoicePanel()
             return
         }
@@ -5978,11 +5998,11 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             updateStats()
         }
         addRateSliderTo(body, R.string.tone_value, "Тон", prefs.getFloat(KEY_PITCH, 1f), RateSteps.PITCH) { v ->
-            prefs.edit().putFloat(KEY_PITCH, v).apply()
+            prefs.edit { putFloat(KEY_PITCH, v) }
             if (player.isReady) player.pitch = v
         }
         addVolumeSliderTo(body) { v ->
-            prefs.edit().putFloat(KEY_VOLUME, v).apply()
+            prefs.edit { putFloat(KEY_VOLUME, v) }
             if (player.isReady) player.volume = v
         }
 
@@ -6010,7 +6030,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         enterVoiceFullscreen()
         binding.voicePanel.visibility = View.VISIBLE
         binding.voicePanel.post {
-            binding.tvVoiceTitle.announceForAccessibility(getString(R.string.voice_settings))
+            binding.tvVoiceTitle.showStatus(getString(R.string.voice_settings))
         }
     }
 
@@ -6229,7 +6249,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         /** Запомнить голос за движком. По пустому списку голосов не зовётся —
          *  там «ещё не знаю», а не «голос такой». */
         internal fun rememberVoiceForEngine(prefs: SharedPreferences, pkg: String?, voice: String) {
-            prefs.edit().putString(voiceEngineKey(pkg), voice).apply()
+            prefs.edit { putString(voiceEngineKey(pkg), voice) }
         }
         /** msg6416: сколько ждём, пока заказанная нами строка встанет наверх
          *  ленты. Пока ждём — прокрутка считается нашей, и место книги с неё

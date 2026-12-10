@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.File
+import androidx.core.content.edit
+import androidx.core.net.toUri
 
 /**
  * Удаление книги: стереть файл на диске и убрать запись с полки.
@@ -70,7 +72,7 @@ internal object BookDelete {
      *  следующей же строкой, и «очистка» окажется пустой. */
     fun book(context: Context, rec: BookRecord, withFiles: Boolean): Outcome {
         var deleted = false
-        val uri = runCatching { Uri.parse(rec.uri) }.getOrNull()
+        val uri = runCatching { rec.uri.toUri() }.getOrNull()
         val tp = treeResolver(context)
         if (withFiles && uri != null && uri.scheme == "file") {
             deleted = try {
@@ -144,7 +146,7 @@ internal object BookDelete {
         SyncStore.recordDelete(context, rec)
         // msg3081+: разобранный кэш книги больше не нужен — книги на полке нет
         // (при withFiles = false файл остаётся, но запись тоже уходит).
-        removed.forEach { runCatching { BookCache.remove(context, Uri.parse(it.uri)) } }
+        removed.forEach { runCatching { BookCache.remove(context, it.uri.toUri()) } }
         // 06.12.2026: опустевшие папки (автор, серия) убираем сразу — иначе после
         // каждой удалённой книги в папке книг копятся пустые папки.
         val dirsGone = deleteEmptyParents(context, tp, path)
@@ -224,7 +226,7 @@ internal object BookDelete {
      *  как будто удаление не сработало. */
     private fun insideTree(uriStr: String?, treeDocId: String?): Boolean {
         if (uriStr == null || treeDocId == null) return false
-        val u = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
+        val u = runCatching { uriStr.toUri() }.getOrNull() ?: return false
         if (u.scheme != "content") return false
         val doc = runCatching { DocumentsContract.getDocumentId(u) }.getOrNull() ?: return false
         return doc == treeDocId || doc.startsWith("$treeDocId/")
@@ -233,7 +235,7 @@ internal object BookDelete {
     /** Номер дерева выбранной папки книг — без требования полного доступа. */
     fun treeDocId(context: Context): String? {
         val treeStr = prefs(context).getString(LibraryActivity.KEY_TREE, null) ?: return null
-        val tree = runCatching { Uri.parse(treeStr) }.getOrNull() ?: return null
+        val tree = runCatching { treeStr.toUri() }.getOrNull() ?: return null
         return runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull()
     }
 
@@ -244,7 +246,7 @@ internal object BookDelete {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN, null) ?: emptySet()).toMutableSet()
         if (set.add(uriStr)) {
-            p.edit().putStringSet(KEY_HIDDEN, set).apply()
+            p.edit { putStringSet(KEY_HIDDEN, set) }
         }
     }
 
@@ -256,7 +258,7 @@ internal object BookDelete {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN, null) ?: emptySet()).toMutableSet()
         if (set.remove(uriStr)) {
-            p.edit().putStringSet(KEY_HIDDEN, set).apply()
+            p.edit { putStringSet(KEY_HIDDEN, set) }
         }
     }
 
@@ -267,7 +269,7 @@ internal object BookDelete {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN_PATHS, null) ?: emptySet()).toMutableSet()
         if (set.remove(path)) {
-            p.edit().putStringSet(KEY_HIDDEN_PATHS, set).apply()
+            p.edit { putStringSet(KEY_HIDDEN_PATHS, set) }
         }
     }
 
@@ -279,7 +281,7 @@ internal object BookDelete {
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN_PATHS, null) ?: emptySet()).toMutableSet()
         if (set.add(path)) {
-            p.edit().putStringSet(KEY_HIDDEN_PATHS, set).apply()
+            p.edit { putStringSet(KEY_HIDDEN_PATHS, set) }
         }
     }
 
@@ -376,7 +378,10 @@ internal object BookDelete {
                 null
             } ?: return
             for (k in kids) {
-                if (k.isDirectory && !java.nio.file.Files.isSymbolicLink(k.toPath())) walk(k)
+                val directory = runCatching {
+                    android.system.OsConstants.S_ISDIR(android.system.Os.lstat(k.path).st_mode)
+                }.getOrDefault(false)
+                if (directory) walk(k)
             }
             val canon = runCatching { dir.canonicalFile }.getOrNull() ?: return
             if (canon.path == rootCanon.path) return   // корень не трогаем
@@ -452,7 +457,7 @@ internal object BookDelete {
     fun treeResolver(context: Context): TreePaths? {
         val treeStr = prefs(context).getString(LibraryActivity.KEY_TREE, null) ?: return null
         if (!AllFiles.granted(context)) return null
-        val tree = runCatching { Uri.parse(treeStr) }.getOrNull() ?: return null
+        val tree = runCatching { treeStr.toUri() }.getOrNull() ?: return null
         val dir = AllFiles.resolveDir(tree) ?: return null
         val docId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull()
             ?: return null
@@ -464,7 +469,7 @@ internal object BookDelete {
      *  относительный путь документа. Чужой uri (не наша папка, сторонний
      *  провайдер) — null, такой файл сравнить с другими нельзя. */
     fun diskPathOf(uriStr: String, tp: TreePaths): String? {
-        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return null
+        val uri = runCatching { uriStr.toUri() }.getOrNull() ?: return null
         return try {
             when (uri.scheme) {
                 "file" -> uri.path?.let { File(it).canonicalPath }

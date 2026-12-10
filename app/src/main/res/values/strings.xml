@@ -1,7 +1,12 @@
 <resources>
     <string name="app_name">BookVoice</string>
+    <string name="overflow_menu_symbol" translatable="false">⋮</string>
+    <string name="voice_search_symbol" translatable="false">🎤</string>
+    <string name="dictionary_numbered_rule">%1$d. %2$s%3$s</string>
+    <string name="reader_time_statistics">Прочитано ~%1$s, осталось ~%2$s (%3$d%%)</string>
+    <string name="quick_access_button_number">%1$d</string>
+    <string name="quote_preview">%1$s — «%2$s»</string>
     <string name="voice_settings">Голос чтения</string>
-    <string name="pause">Пауза</string>
     <string name="prev_sentence">Предыдущее предложение</string>
     <string name="next_sentence">Следующее предложение</string>
     <!-- msg2471: имена кнопок «Пред.»/«След.» для скринридера меняются по выбранному
@@ -159,9 +164,7 @@
     <string name="files_info_path">Папка</string>
     <string name="files_info_size">Размер</string>
     <string name="files_info_date">Изменён</string>
-    <string name="files_search_title">Искать в папке</string>
     <string name="files_search_hint">Начало названия</string>
-    <string name="files_search_go">Найти</string>
     <string name="files_search_empty">Сначала продиктуй или набери хотя бы пару букв.</string>
     <string name="files_not_found">Не нашёл „%1$s“. Попробуй искать по части слова.</string>
     <string name="files_sort_title">Порядок в папке</string>
@@ -1036,14 +1039,8 @@
     <!-- Кнопка в окне прямой речи — как «Читать» в читалке: читает пробу её
          голосом, чтобы услышать выбор (26.09.2026). Свой образец (30.09.2026):
          общий текст говорил про «чтение», и в окне прямой речи это путало. -->
-    <string name="reply_read">Читать</string>
     <string name="reply_preview_sample">Так звучит голос прямой речи, её скорость и тон</string>
     <string name="voice_reply_engine_fail">Не удалось запустить голосовой движок</string>
-    <!-- msg5632/msg5640: первая строка набора «Голос чтения» — одна и та же.
-         Книга открыта — «Читать/Пауза», читает книгу. Книги нет (Настройки) —
-         «Прослушать»: без книги выбор голоса послушать больше не на чем, а
-         образец фразы слышно сразу на текущих голосе, скорости и тоне. -->
-    <string name="voice_preview">Прослушать</string>
     <string name="search_history_clear">Очистить историю поиска</string>
     <string name="search_history_cleared">История поиска очищена</string>
     <string name="search_sheet_go">Искать: %1$s</string>
@@ -1327,19 +1324,12 @@
     <string name="catalog_site_link">Перейти на сайт</string>
     <string name="catalog_link_fail">Не получилось открыть ссылку: %1$s</string>
     <string name="catalog_dl_settings_title">Настройки скачивания</string>
-    <string name="dl_folder_to_app">Скачивать в память приложения</string>
-    <string name="dl_folder_internal">Книги будут скачиваться в память приложения</string>
 
     <string name="exit_title">Выход из открытой книги</string>
     <string name="exit_dialog">Куда уходить кнопкой „назад“ из книги?</string>
     <string name="exit_desktop">На рабочий стол</string>
     <string name="exit_library">В список книг</string>
 
-    <string name="dl_folder_title">Куда сохранять скачанные книги</string>
-    <string name="dl_folder_none">в память приложения</string>
-    <string name="dl_folder_saved">Папка для скачиваний выбрана</string>
-    <string name="dl_folder_change">Сменить папку</string>
-    <string name="dl_folder_unwritable">Эта папка не поддерживает запись из приложения (так бывает с папками сторонних проводников, например MixPlorer). Выбери папку в системных «Файлах» или скачивай в память приложения</string>
     <string name="dl_folder_fallback">Выбранная папка не поддерживает запись — книга сохранена в память приложения. Выбери папку заново в системных «Файлах», если нужно хранить файлы в ней</string>
     <!-- msg1170/1172: «Доступ ко всем файлам» — железная запись в папки проводников -->
     <string name="all_files_title">Доступ ко всем файлам</string>
@@ -1376,7 +1366,6 @@
     <string name="lib_tabs_reset">Сбросить к стандартным</string>
     <string name="lib_tabs_reset_done">Вкладки возвращены к стандартным</string>
     <string name="lib_tabs_cannot_all">Вкладку «Все» скрыть нельзя</string>
-    <string name="lib_tabs_cannot_active">Эта вкладка сейчас открыта в Библиотеке — сначала выбери другую</string>
     <string name="lib_tabs_cannot_last">Нельзя скрыть последнюю видимую вкладку</string>
     <!-- 30.09.2026: окно вкладки открывается только когда есть что делать. Если
          делать нечего (в порядке одна вкладка) — говорим это словами, а не
@@ -1625,8 +1614,6 @@
     <!-- 0.3.42: отмена перехода — меню «⋮ Ещё» в читалке (#101) -->
     <string name="reader_more_cd">Ещё</string>
     <string name="ui_more_title">Кнопка «Ещё»</string>
-    <string name="reader_action_back">Вернуться на предыдущее место</string>
-    <string name="reader_back_none">Нет предыдущего места — переходов ещё не было</string>
     <!-- 15.10.2026: РАЗБОР ОТКРЫТОЙ КНИГИ. Живёт ОДНИМ пунктом в меню «⋮»
          читалки (решение Сержа: «только в меню книги, когда на три точки
          нажимаешь», и «без нагромождения» — поэтому подменю, а не три пункта).
@@ -1675,7 +1662,6 @@
     <!-- 19.11.2026, просьба Сержа: «просто скажем, что синтезатор не отвечает».
          Говорит ДИКТОР (скринридер), он не зависит от движка чтения. -->
     <string name="tts_not_answering">Синтезатор не отвечает. Чтение остановил. Попробуйте нажать «Читать» ещё раз или проверьте движок и голос в настройках синтезатора.</string>
-    <string name="reader_back_done">Вернулся: %1$s</string>
 
     <!-- msg2567/2575: таймер сна в ⋮-меню читалки -->
     <string name="sleep_menu">Таймер сна</string>
@@ -1777,12 +1763,6 @@
     <string name="voice_book_saved">Запоминаю для этой книги</string>
     <string name="voice_book_cleared">Читаю обычным голосом</string>
     <string name="voice_remember_hint">Включён — голос запомнится только для этой книги. Выключен — голос станет общим для всех книг без своего голоса.</string>
-
-    <!-- 0.4.14 (#54): полноэкранная панель голоса — кнопка проверки голоса -->
-    <!-- msg5632: образцов голоса больше нет — кнопка набора «Голос чтения»
-         запускает чтение книги. Пока читает — «Пауза» (текст ставит
-         VoicePicker.refresh). Одна подпись на читалку и Настройки. -->
-    <string name="voice_read_start">Читать</string>
 
     <!-- 0.3.42: меню долгого нажатия на закладке (#103) -->
     <string name="bm_actions_title">Действия с закладкой</string>

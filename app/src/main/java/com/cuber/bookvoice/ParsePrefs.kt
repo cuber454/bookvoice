@@ -2,6 +2,7 @@ package com.cuber.bookvoice
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 
 /**
  * НАСТРОЙКИ РАЗБОРА КНИГИ (15.10.2026, фаза «единый разбор книги»).
@@ -56,7 +57,7 @@ object ParsePrefs {
         prefs(c).getString(KEY_MODE, MODE_RULES)?.takeIf { it.isNotEmpty() } ?: MODE_RULES
 
     fun setMode(c: Context, mode: String) {
-        prefs(c).edit().putString(KEY_MODE, mode).apply()
+        prefs(c).edit { putString(KEY_MODE, mode) }
     }
 
     /** Что именно делает общий шаг — см. [StructureClean.Options]. */
@@ -101,19 +102,19 @@ object ParsePrefs {
      *  ([MODE_RULES]). Зовут из меню «⋮» читалки ([MainActivity.showParseDialog]).
      *  Отметки взаимоисключающие: книга не может быть сразу в двух списках. */
     fun setModeForBook(c: Context, uri: String, mode: String) {
-        val e = prefs(c).edit()
-        val off = (prefs(c).getStringSet(KEY_OFF_BOOKS, emptySet()) ?: emptySet()).toMutableSet()
-        val on = (prefs(c).getStringSet(KEY_ON_BOOKS, emptySet()) ?: emptySet()).toMutableSet()
-        if (mode == MODE_FILE) {
-            off.add(uri)
-            on.remove(uri)
-        } else {
-            on.add(uri)
-            off.remove(uri)
+        prefs(c).edit {
+            val off = (prefs(c).getStringSet(KEY_OFF_BOOKS, emptySet()) ?: emptySet()).toMutableSet()
+            val on = (prefs(c).getStringSet(KEY_ON_BOOKS, emptySet()) ?: emptySet()).toMutableSet()
+            if (mode == MODE_FILE) {
+                off.add(uri)
+                on.remove(uri)
+            } else {
+                on.add(uri)
+                off.remove(uri)
+            }
+            putStringSet(KEY_OFF_BOOKS, off)
+            putStringSet(KEY_ON_BOOKS, on)
         }
-        e.putStringSet(KEY_OFF_BOOKS, off)
-        e.putStringSet(KEY_ON_BOOKS, on)
-        e.apply()
     }
 
     /** Снять с книги свою отметку: книга пойдёт по общей настройке. */

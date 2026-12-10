@@ -183,14 +183,6 @@ class ParagraphView @JvmOverloads constructor(
             val i = virtualViewId
             if (i !in starts.indices) {
                 node.contentDescription = ""
-                // setBoundsInParent объявлен устаревшим, но в виртуальных узлах
-                // ExploreByTouchHelper он и нужен: замена (setBoundsInScreen)
-                // требует координат экрана, а у нас их тут нет. Оставляем как есть
-                // и сторожим: если Google уберёт этот вызов, сломается навигация
-                // диктора по предложениям внутри абзаца — это заметят сразу.
-                // 30.10.2026: не пиксель — иначе «рамка курсора» оказывается
-                // квадратиком в один пиксель (см. [boundsOfSentence]).
-                node.setBoundsInParent(guessBounds())
                 node.setBoundsInScreen(boundsOfSentenceOnScreen(i))
                 return
             }
@@ -243,11 +235,7 @@ class ParagraphView @JvmOverloads constructor(
             // из разметки абзаца, а пометки ссылок (URLSpan) в нём уже стоят —
             // диктор читает их как ссылки, этому пункту меню остаётся их открыть.
             if (urlsIn(i).isNotEmpty()) node.addAction(actLink)
-            // Устаревший вызов — по той же причине, что и выше: другой подходящей
-            // привязки границ у виртуального узла нет.
-            node.setBoundsInParent(boundsOfSentence(i))
-            // 30.10.2026: и координаты на ЭКРАНЕ — по ним диктор рисует рамку
-            // (см. [boundsOfSentenceOnScreen]).
+            // Диктор рисует рамку по экранным координатам виртуального узла.
             node.setBoundsInScreen(boundsOfSentenceOnScreen(i))
             // Абзац только что привязан и ещё не измерен — границы сейчас
             // прикидка; после замера попросим диктора переспросить.

@@ -2,6 +2,7 @@ package com.cuber.bookvoice
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 
 /**
  * Настройки таймера сна (msg4977/4987) — один дом для ключей prefs.
@@ -107,19 +108,19 @@ internal object SleepTimerPrefs {
     /** Запомнить выбор «до конца главы» (12.11.2026): если человек выбрал этот
      *  режим, автоматика повторяет именно его. */
     fun setLastChapter(ctx: Context) {
-        prefs(ctx).edit()
-            .putBoolean(KEY_LAST_CHAPTER, true)
-            .putInt(KEY_LAST_MIN, 0)
-            .apply()
+        prefs(ctx).edit {
+                putBoolean(KEY_LAST_CHAPTER, true)
+                .putInt(KEY_LAST_MIN, 0)
+            }
     }
 
     /** Запомнить выбранное время — из него автоматика и ставит таймер. */
     fun setLastMinutes(ctx: Context, minutes: Int) {
         if (minutes <= 0) return
-        prefs(ctx).edit()
-            .putInt(KEY_LAST_MIN, minutes)
-            .putBoolean(KEY_LAST_CHAPTER, false)
-            .apply()
+        prefs(ctx).edit {
+                putInt(KEY_LAST_MIN, minutes)
+                .putBoolean(KEY_LAST_CHAPTER, false)
+            }
     }
 
     /** Последнее выбранное время в минутах; 0 — не выбирали ни разу. */

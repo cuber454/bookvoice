@@ -14,6 +14,7 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.LruCache
+import androidx.core.graphics.get
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.rendering.ImageType
@@ -29,6 +30,8 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.zip.ZipInputStream
 import kotlin.math.abs
+import androidx.core.net.toUri
+import androidx.core.graphics.createBitmap
 
 /**
  * Обложки для карточек-сетки на полке (23.09.2026, просьба Сергея: «хочу, чтобы
@@ -282,7 +285,7 @@ internal class BookCovers(
             try {
                 // Размер оригинала спрашиваем один раз на попытку: по нему
                 // понимаем, не заменили ли книгу под тем же адресом.
-                val sourceBytes = runCatching { Uri.parse(rec.uri) }.getOrNull()
+                val sourceBytes = runCatching { rec.uri.toUri() }.getOrNull()
                     ?.let { sourceSize(it) } ?: -1L
                 val fromDisk = loadFromDisk(key, sourceBytes)
                 if (fromDisk != null && ms() >= SLOW_LOAD_MS) {
@@ -389,7 +392,7 @@ internal class BookCovers(
 
     private fun extract(rec: BookRecord): ByteArray? {
         val name = rec.name.lowercase(Locale.ROOT)
-        val uri = runCatching { Uri.parse(rec.uri) }.getOrNull() ?: return null
+        val uri = runCatching { rec.uri.toUri() }.getOrNull() ?: return null
         return runCatching {
             // Архив определяем по СОДЕРЖИМОМУ, а не по имени: книги приходят
             // архивом под именем .fb2 — Сергей прислал именно такую («Карточные
@@ -512,7 +515,7 @@ internal class BookCovers(
                         val scale = widthPx.toFloat() / ptWidth
                         val w = (ptWidth * scale).toInt().coerceAtLeast(1)
                         val h = (ptHeight * scale).toInt().coerceAtLeast(1)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        val bmp = createBitmap(w, h)
                         // Белая подложка: страница бывает с прозрачностью, и тогда
                         // пустой лист выглядел бы чёрным прямоугольником.
                         bmp.eraseColor(Color.WHITE)
@@ -578,7 +581,7 @@ internal class BookCovers(
         while (y < bmp.height) {
             var x = 0
             while (x < bmp.width) {
-                val p = runCatching { bmp.getPixel(x, y) }.getOrDefault(0)
+                val p = runCatching { bmp[x, y] }.getOrDefault(0)
                 samples.add(p)
                 // Грубая корзина цвета: фон ищем «на глаз», дрожание оттенков не мешает.
                 val key = p and 0xF0F0F0
@@ -833,7 +836,7 @@ internal class BookCovers(
     /** Нарисованная обложка: цветной фон и название словами. Так книга без
      *  картинки выглядит книгой, а не дырой в полке. */
     private fun drawPlaceholder(title: String): Bitmap {
-        val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(widthPx, heightPx)
         val canvas = Canvas(bmp)
         val bg = PALETTE[Math.floorMod(title.hashCode(), PALETTE.size)]
         canvas.drawColor(bg)

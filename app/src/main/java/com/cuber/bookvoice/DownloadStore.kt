@@ -6,6 +6,8 @@ import android.os.Build
 import android.provider.DocumentsContract
 import java.io.File
 import java.io.OutputStream
+import androidx.core.content.edit
+import androidx.core.net.toUri
 
 /**
  * Куда положить скачанную книгу (0.4.83, msg7004).
@@ -104,7 +106,7 @@ object DownloadStore {
         val p = prefs(ctx)
         if (p.contains(OpdsPrefs.KEY_DL_DIR)) {
             Diag.log(ctx, "opds", "старая папка скачивания (${p.getString(OpdsPrefs.KEY_DL_DIR, "")}) убрана: качаем в папку книг")
-            p.edit().remove(OpdsPrefs.KEY_DL_DIR).apply()
+            p.edit { remove(OpdsPrefs.KEY_DL_DIR) }
         }
         val base = safeName(title)
         val clean = sub?.split("/")
@@ -125,7 +127,7 @@ object DownloadStore {
         if (tree == null) return writeInternalTo(ctx, clean, base, ext, payload)
 
         return try {
-            writeToTree(ctx, Uri.parse(tree), clean, base, ext, payload)
+            writeToTree(ctx, tree.toUri(), clean, base, ext, payload)
         } catch (e: Exception) {
             // 0.3.47 (msg1165/1167): выбранная SAF-папка не умеет createDocument
             // (сторонние проводники вроде MixPlorer). Раньше каждая загрузка сюда
@@ -133,7 +135,7 @@ object DownloadStore {
             Diag.log(ctx, "opds", "SAF-папка не пишет (createDocument): ${e.message}")
             val real = runCatching {
                 if (!AllFiles.granted(ctx)) return@runCatching null
-                val dir = AllFiles.resolveDir(Uri.parse(tree)) ?: return@runCatching null
+                val dir = AllFiles.resolveDir(tree.toUri()) ?: return@runCatching null
                 val under = if (clean != null) File(dir, clean) else dir
                 if (!under.isDirectory) under.mkdirs()
                 val f = uniqueFile(under, base, ext)

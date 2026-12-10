@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import androidx.core.content.edit
 
 /**
  * Окно «Что нового» после обновления (#18, msg4113-4141).
@@ -264,7 +265,7 @@ object WhatsNew {
         if (p.contains(KEY_SEEN)) return
         if (p.all.isNotEmpty()) return // приложение уже работало — это обновление
         val code = currentCode(c)
-        p.edit().putInt(KEY_SEEN, code).putString(KEY_SEEN_SIG, sig(c, code)).apply()
+        p.edit { putInt(KEY_SEEN, code).putString(KEY_SEEN_SIG, sig(c, code)) }
         Diag.log(c, "whatsnew", "первый запуск после установки: запомнил версию $code")
     }
 
@@ -296,7 +297,7 @@ object WhatsNew {
         if (cur < seen) {
             // Откат на более старую версию: молча перезаписываем, иначе после
             // возврата на новую окошко показалось бы второй раз.
-            prefs(act).edit().putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig).apply()
+            prefs(act).edit { putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig) }
             Diag.log(act, "whatsnew", "версия старше виденной ($cur < $seen) — молча перезаписал")
             return false
         }
@@ -316,14 +317,14 @@ object WhatsNew {
             .map { act.getString(it) }
         if (texts.isEmpty()) {
             // Выпуск без новостей — отмечаем, чтобы не проверять его каждый запуск.
-            prefs(act).edit().putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig).apply()
+            prefs(act).edit { putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig) }
             Diag.log(act, "whatsnew", "новостей на $cur нет — просто отметил")
             return false
         }
         if (act.isFinishing || act.isDestroyed) return false
         // Помечаем ДО показа: окошко одноразовое, а показанное дважды хуже
         // пропущенного (человек не поймёт, почему оно вернулось).
-        prefs(act).edit().putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig).apply()
+        prefs(act).edit { putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig) }
         Diag.log(act, "whatsnew", "показываю «Что нового» ($seen → $cur, подпись $sig), пунктов ${texts.size}")
         show(act, texts, onClosed)
         return true

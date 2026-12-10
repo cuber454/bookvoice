@@ -12,7 +12,6 @@
     android:id="@+id/tvChapterHeader"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:accessibilityHeading="true"
     android:importantForAccessibility="yes"
     android:lineSpacingExtra="4dp"
     android:paddingStart="4dp"

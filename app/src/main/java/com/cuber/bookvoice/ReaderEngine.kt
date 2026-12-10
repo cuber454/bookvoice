@@ -1,5 +1,6 @@
 package com.cuber.bookvoice
 
+import android.app.Application
 import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -12,10 +13,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.telephony.PhoneStateListener
+import android.telecom.TelecomManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 
 /**
  * Движок чтения BookVoice (#38, шаг 1).
@@ -80,7 +82,7 @@ internal object ReaderEngine {
 
     // ---------------- Контекст и каналы ----------------
 
-    private lateinit var ctx: Context
+    private lateinit var ctx: Application
 
     /** Версия приложения строкой — её пишем в журнал при каждом старте чтения.
      *  В шапке журнала [Diag.header] версия есть, но она одна на запуск и при
@@ -370,9 +372,9 @@ internal object ReaderEngine {
      *  (первое открытие или после [close]) — создаём и настраиваем. Окно
      *  регистрируется как [host], медиа-команды теперь идут движку. */
     @Synchronized
-    fun attach(activityContext: Context) {
+    fun attach(application: Application) {
         val wasFresh = player == null
-        ctx = activityContext.applicationContext
+        ctx = application
         if (wasFresh) initPlayer()
         MediaSessionService.listener = mediaCommands
         // msg4629: окно снова с нами — «выход» из карточки больше не в силе,
@@ -3247,10 +3249,10 @@ internal object ReaderEngine {
             ctx, "activity",
             "сохранено место: глава ${p.chapter}, предл. ${p.sentence} (${readPercentAt(p)}%)"
         )
-        prefs.edit()
-            .putInt(MainActivity.KEY_CHAPTER, p.chapter)
-            .putInt(MainActivity.KEY_SENTENCE, p.sentence)
-            .apply()
+        prefs.edit {
+                putInt(MainActivity.KEY_CHAPTER, p.chapter)
+                .putInt(MainActivity.KEY_SENTENCE, p.sentence)
+            }
         writePlaceToRecord(p)
     }
 
@@ -3348,10 +3350,10 @@ internal object ReaderEngine {
         if (book == null) return
         guardResetToStart()
         val p = guardedPlace()
-        prefs.edit()
-            .putInt(MainActivity.KEY_CHAPTER, p.chapter)
-            .putInt(MainActivity.KEY_SENTENCE, p.sentence)
-            .apply()
+        prefs.edit {
+                putInt(MainActivity.KEY_CHAPTER, p.chapter)
+                .putInt(MainActivity.KEY_SENTENCE, p.sentence)
+            }
     }
 
     /** msg1139: книга открылась с сохранённого места, а позиция без ручной
@@ -3392,7 +3394,7 @@ internal object ReaderEngine {
         ReplyMarks.apply(ctx, currentName)
         val now = System.currentTimeMillis()
         val existing = BookStore.byUri(ctx, u)
-        prefs.edit().putString(MainActivity.KEY_URI, u).apply()
+        prefs.edit { putString(MainActivity.KEY_URI, u) }
         // 24.10.2026: статус «дочитана» держится только на конце книги. Книгу,
         // которую открыли заново с начала, полка снова считает читаемой — иначе
         // она оставалась со 100% и уезжала в конец вкладки «Непрочитанные».
@@ -3597,24 +3599,28 @@ internal object ReaderEngine {
         ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
             PackageManager.PERMISSION_GRANTED
 
-    @Suppress("DEPRECATION")
-    private val callListener: Any =
+    private val callListener: Any? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // Android 12 и новее: PhoneStateListener объявлен устаревшим, слушаем
-            // через TelephonyCallback. Логика та же — состояние уходит в handleCallState.
             object : TelephonyCallback(), TelephonyCallback.CallStateListener {
                 override fun onCallStateChanged(state: Int) {
-                    main.post { handleCallState(state) }
+                    main.post { if (phoneListening) handleCallState(state) }
                 }
             }
-        } else {
-            // Android 11 и старше: только прежний способ.
-            object : PhoneStateListener() {
-                override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-                    main.post { handleCallState(state) }
-                }
+        } else null
+    }
+
+    private val legacyCallReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!phoneListening || intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
+            val state = when (intent.getStringExtra(TelephonyManager.EXTRA_STATE)) {
+                TelephonyManager.EXTRA_STATE_RINGING -> TelephonyManager.CALL_STATE_RINGING
+                TelephonyManager.EXTRA_STATE_OFFHOOK -> TelephonyManager.CALL_STATE_OFFHOOK
+                TelephonyManager.EXTRA_STATE_IDLE -> TelephonyManager.CALL_STATE_IDLE
+                else -> return
             }
+            handleCallState(state)
         }
+    }
 
     private fun handleCallState(state: Int) {
         when (state) {
@@ -3677,26 +3683,37 @@ internal object ReaderEngine {
         if (!afterCallContinue() || !hasPhonePerm()) return
         if (phoneListening) return
         val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
-        phoneListening = true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            tm.registerTelephonyCallback(
-                ContextCompat.getMainExecutor(ctx),
-                callListener as TelephonyCallback,
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            tm.listen(callListener as PhoneStateListener, PhoneStateListener.LISTEN_CALL_STATE)
+        phoneListening = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                tm.registerTelephonyCallback(ContextCompat.getMainExecutor(ctx), callListener as TelephonyCallback)
+            } else {
+                ContextCompat.registerReceiver(
+                    ctx, legacyCallReceiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED),
+                    ContextCompat.RECEIVER_EXPORTED,
+                )
+            }
+        }.onFailure { Diag.log(ctx, "call", "не удалось подписаться на состояние звонков: ${it.message}") }.isSuccess
+        if (phoneListening && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            try {
+                if (ctx.getSystemService(TelecomManager::class.java)?.isInCall == true) {
+                    handleCallState(TelephonyManager.CALL_STATE_OFFHOOK)
+                }
+            } catch (e: SecurityException) {
+                Diag.log(ctx, "call", "не удалось прочитать состояние звонка: ${e.message}")
+                unregisterPhoneListener()
+            }
         }
     }
 
     private fun unregisterPhoneListener() {
         if (!phoneListening) return
         val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            tm?.unregisterTelephonyCallback(callListener as TelephonyCallback)
-        } else {
-            @Suppress("DEPRECATION")
-            tm?.listen(callListener as PhoneStateListener, PhoneStateListener.LISTEN_NONE)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                tm?.unregisterTelephonyCallback(callListener as TelephonyCallback)
+            } else {
+                ctx.unregisterReceiver(legacyCallReceiver)
+            }
         }
         phoneListening = false
         inCall = false

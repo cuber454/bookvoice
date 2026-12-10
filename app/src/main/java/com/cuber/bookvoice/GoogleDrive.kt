@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
+import androidx.core.content.edit
 
 /**
  * Google Диск: вход и служебная папка приложения (28.09.2026).
@@ -101,11 +102,11 @@ object GoogleDrive {
     fun user(c: Context): String? = account(c)
 
     fun saveAccount(c: Context, email: String) {
-        prefs(c).edit().putString(KEY_ACCOUNT, email).apply()
+        prefs(c).edit { putString(KEY_ACCOUNT, email) }
     }
 
     fun reset(c: Context) {
-        prefs(c).edit().remove(KEY_ACCOUNT).apply()
+        prefs(c).edit { remove(KEY_ACCOUNT) }
     }
 
     /** Есть ли на телефоне библиотека Google. Без неё вход невозможен, и об этом

@@ -2,6 +2,7 @@ package com.cuber.bookvoice
 
 import android.content.Context
 import kotlin.math.roundToInt
+import androidx.core.content.edit
 
 /**
  * Размер шрифта КНИГИ (30.10.2026, просьба тестера).
@@ -60,7 +61,7 @@ object BookFont {
         // Первое обращение после обновления: переносим прежнюю ступеньку, чтобы
         // у выбравших «крупный» или «очень крупный» книга не стала вдруг мелкой.
         val sp = fromLegacy(p.getString(LEGACY_KEY, null))
-        p.edit().putInt(KEY, sp).apply()
+        p.edit { putInt(KEY, sp) }
         return sp
     }
 
@@ -69,7 +70,7 @@ object BookFont {
 
     /** Запомнить размер (округляем к положению шкалы: щипок даёт любое число). */
     fun set(ctx: Context, sp: Int) {
-        prefs(ctx).edit().putInt(KEY, snap(sp.toFloat())).apply()
+        prefs(ctx).edit { putInt(KEY, snap(sp.toFloat())) }
     }
 
     /** Прежние три положения — в число: обычный 20, крупный 24, очень крупный 30

@@ -1,5 +1,6 @@
 package com.cuber.bookvoice
 
+import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -44,7 +45,7 @@ object ScreenOnPause {
     @Volatile
     private var reading = false
 
-    private var ctx: Context? = null
+    private var ctx: Application? = null
 
     /** Стоит ли приёмник сейчас. */
     private var registered = false
@@ -73,15 +74,15 @@ object ScreenOnPause {
     }
 
     /** Чтение началось. */
-    fun start(c: Context) {
-        ctx = c.applicationContext
+    fun start(c: Application) {
+        ctx = c
         reading = true
         apply()
     }
 
     /** Чтение встало — пауза, конец книги, закрытие читалки. */
-    fun stop(c: Context) {
-        ctx = c.applicationContext
+    fun stop(c: Application) {
+        ctx = c
         reading = false
         apply()
     }

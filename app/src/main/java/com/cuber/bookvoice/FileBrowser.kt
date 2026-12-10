@@ -19,6 +19,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.core.content.edit
+import androidx.core.net.toUri
 
 /**
  * «Файлы» — вкладка-менеджер библиотеки (просьба Сержа, 19.11.2026).
@@ -174,7 +176,7 @@ class FileBrowser(
             val root = Environment.getExternalStorageDirectory()
             rootKey = runCatching { root.canonicalPath }.getOrNull() ?: root.absolutePath
             homeKey = lib.treeUri()?.let { s ->
-                runCatching { AllFiles.resolveDir(Uri.parse(s))?.canonicalPath }.getOrNull()
+                runCatching { AllFiles.resolveDir(s.toUri())?.canonicalPath }.getOrNull()
             }
             val saved = prefs.getString(KEY_FOLDER, null)
             currentKey = when {
@@ -184,7 +186,7 @@ class FileBrowser(
             }
             Diag.log(act, "files", "вкладка «Файлы»: режим диска, входим в ${displayKey(currentKey)}")
         } else if (mode == MODE_SAF) {
-            tree = lib.treeUri()?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            tree = lib.treeUri()?.let { runCatching { it.toUri() }.getOrNull() }
             rootKey = tree?.let { runCatching { DocumentsContract.getTreeDocumentId(it) }.getOrNull() }
             homeKey = rootKey
             val saved = prefs.getString(KEY_FOLDER, null)
@@ -217,7 +219,7 @@ class FileBrowser(
     private fun enter(key: String?, focus: Int, announce: Boolean, fDir: String? = null) {
         if (key == null) return
         currentKey = key
-        prefs.edit().putString(KEY_FOLDER, key).apply()
+        prefs.edit { putString(KEY_FOLDER, key) }
         if (busy) {
             // Показ уже читается. Не бросаем человека: как только поток
             // закончит, перезапустим чтение текущей папки (pendingRestart).
@@ -374,7 +376,7 @@ class FileBrowser(
                 )
                 if (announce) {
                     val name = folderDisplayName(key)
-                    list.announceForAccessibility(
+                    list.showStatus(
                         "Папка «$name», " +
                             act.resources.getQuantityString(R.plurals.files_subdirs, dirsN, dirsN) +
                             ", " +
@@ -630,7 +632,7 @@ class FileBrowser(
     }
 
     private fun uriTailName(uriStr: String): String? {
-        val u = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return null
+        val u = runCatching { uriStr.toUri() }.getOrNull() ?: return null
         val p = u.path?.substringAfterLast('/') ?: return null
         val clean = Uri.decode(p)
         return clean.takeIf { it.isNotBlank() && it.contains('.') }
@@ -658,7 +660,7 @@ class FileBrowser(
 
     /** Ключ папки, где лежит файл записи, в терминах текущего режима обхода. */
     private fun folderKeyOfRecord(rec: BookRecord): String? {
-        val u = runCatching { Uri.parse(rec.uri) }.getOrNull() ?: return null
+        val u = runCatching { rec.uri.toUri() }.getOrNull() ?: return null
         if (mode == MODE_DISK) {
             val path = when (u.scheme) {
                 "file" -> u.path
@@ -779,7 +781,7 @@ class FileBrowser(
             return
         }
         Diag.log(act, "files", "файла на полке не было, заводим запись: ${r.title}")
-        lib.openNewFileViaBrowser(Uri.parse(uriStr), r.title)
+        lib.openNewFileViaBrowser(uriStr.toUri(), r.title)
     }
 
     private fun onRowLongClick(r: Row): Boolean {
@@ -1101,7 +1103,7 @@ class FileBrowser(
             } else return null
         }
         return runCatching {
-            Uri.parse("content://$authority/tree/" + Uri.encode(docId))
+            ("content://$authority/tree/" + Uri.encode(docId)).toUri()
         }.getOrNull()
     }
 
@@ -1260,7 +1262,7 @@ class FileBrowser(
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.files_sort_title)
             .setSingleChoiceItems(opts, sortMode()) { d, which ->
-                prefs.edit().putInt(KEY_SORT, which).apply()
+                prefs.edit { putInt(KEY_SORT, which) }
                 d.dismiss()
                 enter(currentKey, F_KEEP, announce = false)
             }

@@ -127,6 +127,7 @@ class DictRuleActivity : RowsActivity() {
         bookName = rule?.book ?: lastBookName()
         setTitle(getString(if (rule == null) R.string.dict_rule_new else R.string.dict_rule_title))
         binding = ActivitySettingsBinding.inflate(layoutInflater)
+        binding.tvTitle.markAccessibilityHeading()
         container.addView(
             binding.root,
             ViewGroup.LayoutParams(

@@ -14,6 +14,7 @@ import android.speech.tts.Voice
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import androidx.core.content.edit
 
 /**
  * Плеер озвучки, в котором звук играет САМО приложение, а не движок синтеза.
@@ -1365,7 +1366,7 @@ class SpeechPlayer(context: Context) {
     private fun putMarks(key: String, value: Set<String>) {
         runCatching {
             appContext.getSharedPreferences("reader", Context.MODE_PRIVATE)
-                .edit().putStringSet(key, value).apply()
+                .edit { putStringSet(key, value) }
         }
     }
 

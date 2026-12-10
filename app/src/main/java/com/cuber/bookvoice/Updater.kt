@@ -8,12 +8,14 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import androidx.core.net.toUri
 
 /**
  * Автообновление (задача #35). Спрашивает у GitHub последний релиз BookVoice
@@ -97,7 +99,7 @@ object Updater {
             }
             // 08.12.2026 (из правки участника): адрес APK обязан быть https —
             // GitHub отдаёт ассеты только так, иной адрес значит подмену.
-            val url = apk?.takeIf { it.isNotBlank() && Uri.parse(it).scheme == "https" }
+            val url = apk?.takeIf { it.isNotBlank() && it.toUri().scheme == "https" }
                 ?: return null
             Release(tag, url)
         }
@@ -116,7 +118,7 @@ object Updater {
         }
         var staging: File? = null
         return try {
-            if (Uri.parse(url).scheme != "https") {
+            if (url.toUri().scheme != "https") {
                 // 08.12.2026 (из правки участника): GitHub отдаёт релизы только по
                 // https; любой иной адрес — подмена, и качать его незачем.
                 Diag.log(c, "update", "адрес APK не https — качание отменено")
@@ -190,10 +192,8 @@ object Updater {
             pm.getPackageArchiveInfo(file.absolutePath, flags)
         }.getOrNull() ?: return bad("скачанный файл не читается как APK")
         if (update.packageName != c.packageName) return bad("пакет не совпадает")
-        val curCode = if (Build.VERSION.SDK_INT >= 26) installed.longVersionCode
-                      else installed.versionCode.toLong()
-        val newCode = if (Build.VERSION.SDK_INT >= 26) update.longVersionCode
-                      else update.versionCode.toLong()
+        val curCode = PackageInfoCompat.getLongVersionCode(installed)
+        val newCode = PackageInfoCompat.getLongVersionCode(update)
         // Ровно тот же код установщик ставить НЕ станет (или это downgrade),
         // значит предлагать файл бессмысленно: релиз обязан поднимать versionCode.
         if (newCode <= curCode) return bad("код версии $newCode не новее установленного $curCode")
@@ -228,7 +228,7 @@ object Updater {
             runCatching {
                 val i = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${c.packageName}"),
+                    "package:${c.packageName}".toUri(),
                 )
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 c.startActivity(i)
