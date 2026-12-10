@@ -16,8 +16,14 @@ import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioFocusRequestCompat
+import androidx.media3.common.audio.AudioManagerCompat
+import androidx.media3.common.util.UnstableApi
 
 /**
  * Движок чтения BookVoice (#38, шаг 1).
@@ -296,7 +302,7 @@ internal object ReaderEngine {
 
     private var haveAudioFocus = false
     private var focusRetried = false
-    private var audioFocusReq: android.media.AudioFocusRequest? = null
+    private var releaseAudioFocus: (() -> Unit)? = null
 
     /** Чтение было прервано тем, что заиграл ДРУГОЙ плеер (а не остановлено
      *  пользователем). Когда тот плеер замолчит и фокус вернётся к нам —
@@ -3170,30 +3176,24 @@ internal object ReaderEngine {
 
     // ---------------- Аудиофокус ----------------
 
+    @OptIn(UnstableApi::class)
     private fun requestAudioFocus() {
         if (haveAudioFocus) return
-        val r: Int
-        if (Build.VERSION.SDK_INT >= 26) {
-            val attrs = android.media.AudioAttributes.Builder()
-                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-            val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attrs)
-                .setOnAudioFocusChangeListener(audioFocusListener, main)
-                .setWillPauseWhenDucked(false)
-                .build()
-            audioFocusReq = req
-            r = audioManager.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            r = audioManager.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
-        }
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+            .build()
+        val req = AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener(audioFocusListener, main)
+            .setWillPauseWhenDucked(false)
+            .build()
+        val manager = audioManager
+        val r = AudioManagerCompat.requestAudioFocus(manager, req)
         haveAudioFocus = r == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (haveAudioFocus) {
+            releaseAudioFocus = { AudioManagerCompat.abandonAudioFocusRequest(manager, req) }
+        }
         Diag.log(
             ctx, "focus",
             "запрос фокуса → ${if (haveAudioFocus) "ДАНО" else "ОТКАЗАНО ($r)"}, SDK=" +
@@ -3215,13 +3215,9 @@ internal object ReaderEngine {
         Diag.log(ctx, "focus", "отдаю фокус")
         haveAudioFocus = false
         focusRetried = false
-        if (Build.VERSION.SDK_INT >= 26) {
-            audioFocusReq?.let { audioManager.abandonAudioFocusRequest(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusListener)
-        }
-        audioFocusReq = null
+        val release = releaseAudioFocus
+        releaseAudioFocus = null
+        release?.invoke()
     }
 
     // ---------------- Сохранение места ----------------
@@ -3724,12 +3720,7 @@ internal object ReaderEngine {
         if (noisyRegistered || !prefs.getBoolean(MainActivity.KEY_PAUSE_HEADSET, true)) return
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         runCatching {
-            if (Build.VERSION.SDK_INT >= 33) {
-                ctx.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.registerReceiver(noisyReceiver, filter)
-            }
+            ContextCompat.registerReceiver(ctx, noisyReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             noisyRegistered = true
         }
     }

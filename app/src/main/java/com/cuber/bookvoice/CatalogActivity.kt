@@ -10,8 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
 import android.provider.DocumentsContract
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -2500,7 +2498,7 @@ class CatalogActivity(private val act: SectionActivity) {
             prefixes.add(tree + "/document/")
             prefixes.add(tree.replaceFirst("/tree/", "/document/"))
             if (AllFiles.granted(act)) {
-                AllFiles.resolveDir(tree.toUri())?.let { d ->
+                AllFiles.resolveDir(act, tree.toUri())?.let { d ->
                     prefixes.add(Uri.fromFile(d).toString() + "/")
                 }
             }
@@ -2660,19 +2658,7 @@ class CatalogActivity(private val act: SectionActivity) {
     }
 
     /** Короткая вибрация — подтверждение долгого нажатия / выбора формата. */
-    private fun vibrate(ms: Long) {
-        val v = act.getSystemService(Vibrator::class.java) ?: return
-        if (!v.hasVibrator()) return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(ms)
-            }
-        } catch (_: Exception) {
-        }
-    }
+    private fun vibrate(ms: Long) = Vibra.selection(act, ms)
 }
 
 /** msg2445: запомнить последнее место в каталоге — чтобы повторный вход с полки

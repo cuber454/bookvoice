@@ -1553,7 +1553,6 @@
     <string name="google_check_ok">Доступ к папке приложения на Google Диске есть</string>
     <string name="google_check_fail">Проверка не прошла: %1$s</string>
     <string name="google_err">Google Диск: %1$s</string>
-    <string name="google_consent_asking">Google просит подтвердить доступ — открываю его экран</string>
     <string name="yandex_err">Яндекс.Диск: %1$s</string>
 
     <!-- Перенос книг (msg6130). Отдельная галочка от мест чтения: книги — это

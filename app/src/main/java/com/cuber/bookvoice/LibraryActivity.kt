@@ -3566,7 +3566,7 @@ class LibraryActivity(private val act: SectionActivity) {
         }
         val viaDisk = runCatching {
             if (!AllFiles.granted(act)) return@runCatching false
-            val dir = AllFiles.resolveDir(tree) ?: return@runCatching false
+            val dir = AllFiles.resolveDir(act, tree) ?: return@runCatching false
             // canRead() у чужих папок врёт, поэтому пробуем прочитать содержимое:
             // пустая папка — тоже «открывается».
             dir.isDirectory && (dir.list() != null)

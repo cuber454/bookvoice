@@ -3,6 +3,7 @@ package com.cuber.bookvoice
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -175,17 +176,18 @@ object Updater {
      *  тот же пакет, код версии строго новее, подпись как у установленного.
      *  Ложь — с причиной в журнал. Сверка подписи по образцу правки участника
      *  (08.12.2026): на новых Android — apkContentsSigners, при ротации ключа
-     *  — история подписей; на Android 7-9 — старый массив signatures. */
-    @Suppress("DEPRECATION")
+     *  — история подписей; на Android 7 и 8 — массив signatures. */
     private fun isCompatibleUpdate(c: Context, file: File): Boolean {
         fun bad(why: String): Boolean {
             Diag.log(c, "update", "APK отвергнут: $why")
             return false
         }
         val pm = c.packageManager
-        val modern = Build.VERSION.SDK_INT >= 28
-        val flags = if (modern) PackageManager.GET_SIGNING_CERTIFICATES
-                    else PackageManager.GET_SIGNATURES
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            legacySigningFlag()
+        }
         val installed = runCatching { pm.getPackageInfo(c.packageName, flags) }.getOrNull()
             ?: return bad("не читается установленное приложение")
         val update = runCatching {
@@ -197,7 +199,7 @@ object Updater {
         // Ровно тот же код установщик ставить НЕ станет (или это downgrade),
         // значит предлагать файл бессмысленно: релиз обязан поднимать versionCode.
         if (newCode <= curCode) return bad("код версии $newCode не новее установленного $curCode")
-        val same = if (modern) {
+        val same = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val now = installed.signingInfo ?: return bad("нет подписи у установленного")
             val next = update.signingInfo ?: return bad("нет подписи у скачанного")
             val cur = now.apkContentsSigners?.toSet().orEmpty()
@@ -210,12 +212,21 @@ object Updater {
                 cur.singleOrNull() in next.signingCertificateHistory.orEmpty()
             }
         } else {
-            val cur = installed.signatures?.toSet().orEmpty()
-            cur.isNotEmpty() && cur == update.signatures?.toSet()
+            sameLegacySigners(installed, update)
         }
         if (!same) return bad("подпись не совпадает с установленной")
         Diag.log(c, "update", "APK проверен: пакет тот же, код $newCode > $curCode, подпись совпала")
         return true
+    }
+
+    /** До Android 9 PackageManager выдаёт сертификаты APK по этому флагу. */
+    @Suppress("DEPRECATION")
+    private fun legacySigningFlag(): Int = PackageManager.GET_SIGNATURES
+
+    @Suppress("DEPRECATION")
+    private fun sameLegacySigners(installed: PackageInfo, update: PackageInfo): Boolean {
+        val signers = installed.signatures?.toSet().orEmpty()
+        return signers.isNotEmpty() && signers == update.signatures?.toSet()
     }
 
     /** Разрешено ли приложению ставить APK из «своего» источника (Android 8+). */

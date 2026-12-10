@@ -2,10 +2,13 @@ package com.cuber.bookvoice
 
 import android.accounts.Account
 import android.content.Context
-import android.content.Intent
 import android.content.SharedPreferences
-import com.google.android.gms.auth.GoogleAuthUtil
-import com.google.android.gms.auth.UserRecoverableAuthException
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailabilityLight
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -31,8 +34,8 @@ import androidx.core.content.edit
  * not enabled for your Android client», и в документации сказано, что возврат на
  * localhost в мобильных приложениях тоже не поддерживается. Поэтому вход идёт
  * через библиотеку Google для Android (play-services-auth): она показывает выбор
- * аккаунта и запрос доступа, а приложение получает признак «доступ выдан».
- * Дальше токен берётся молча, по имени аккаунта ([GoogleAuthUtil.getToken]).
+ * аккаунта и запрос доступа. Дальше AuthorizationClient получает токен для
+ * сохранённого аккаунта по уже выданному согласию.
  *
  * Что это значит для людей: нужны сервисы Google Play и аккаунт Google в
  * телефоне. У кого их нет — тот пользуется Яндекс.Диском, папкой или WebDAV.
@@ -51,7 +54,7 @@ import androidx.core.content.edit
 object GoogleDrive {
 
     /** Доступ только к служебной папке приложения — ничего чужого не видно. */
-    const val SCOPE = "https://www.googleapis.com/auth/drive.appdata"
+    private const val SCOPE = "https://www.googleapis.com/auth/drive.appdata"
 
     /** Аккаунт, которым вошли. Им же подписан запрос токена. */
     private const val KEY_ACCOUNT = "google_account"
@@ -80,10 +83,8 @@ object GoogleDrive {
             .build()
     }
 
-    /** Ответ с телом или с причиной отказа — как [YandexDisk.Text].
-     *  [needConsent] — Google просит показать свой экран согласия ещё раз:
-     *  токен сам не появится, нужен человек. */
-    data class Text(val body: String? = null, val error: String? = null, val needConsent: Boolean = false)
+    /** Ответ с телом или с причиной отказа — как [YandexDisk.Text]. */
+    data class Text(val body: String? = null, val error: String? = null)
 
     /** Одна книга в служебной папке. Имя — без служебной приставки. */
     class Entry(val name: String, val size: Long)
@@ -109,33 +110,54 @@ object GoogleDrive {
         prefs(c).edit { remove(KEY_ACCOUNT) }
     }
 
-    /** Есть ли на телефоне библиотека Google. Без неё вход невозможен, и об этом
-     *  надо сказать словами, а не молчащей строкой. */
-    fun available(): Boolean = runCatching {
-        Class.forName("com.google.android.gms.auth.api.identity.AuthorizationClient")
-    }.isSuccess
+    fun available(c: Context): Boolean =
+        GoogleApiAvailabilityLight.getInstance().isGooglePlayServicesAvailable(c) == ConnectionResult.SUCCESS
+
+    internal fun authorizationRequest(email: String? = null): AuthorizationRequest =
+        AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(SCOPE)))
+            .apply { if (email != null) setAccount(Account(email, ACCOUNT_TYPE)) }
+            .build()
 
     /** Токен доступа. Зовётся ТОЛЬКО из фонового потока: внутри сеть.
      *  Живёт около часа, поэтому берём перед каждым прогоном, а не храним. */
-    fun token(c: Context): Text {
+    private fun token(c: Context): Text {
         val who = account(c) ?: return Text(error = c.getString(R.string.google_no_token))
-        return runCatching {
-            Text(body = GoogleAuthUtil.getToken(c, Account(who, ACCOUNT_TYPE), "oauth2:$SCOPE"))
-        }.getOrElse { e ->
-            Diag.log(c, "sync", "токен Google не получен: ${e.javaClass.simpleName} ${e.message ?: ""}")
-            Text(error = c.getString(R.string.google_need_login), needConsent = e is UserRecoverableAuthException)
+        return try {
+            val task = Identity.getAuthorizationClient(c.applicationContext).authorize(authorizationRequest(who))
+            val authorization = Tasks.await(task, 20, TimeUnit.SECONDS)
+            val token = authorization.accessToken
+            if (authorization.hasResolution() || token.isNullOrBlank()) {
+                Text(error = c.getString(R.string.google_need_login))
+            } else {
+                Text(body = token)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Text(error = c.getString(R.string.google_need_login))
+        } catch (e: Exception) {
+            Diag.log(c, "sync", "токен Google не получен: ${(e.cause ?: e).javaClass.simpleName}")
+            Text(error = c.getString(R.string.google_need_login))
         }
     }
 
-    /** Экран, который Google просит показать, когда доступ выдан не до конца
-     *  («NeedRemoteConsent»): обещание доступа есть, а токена сервер ещё не даёт.
-     *  Зовётся из фонового потока; null — показывать нечего. */
-    fun consentIntent(c: Context): Intent? {
-        val who = account(c) ?: return null
+    /** Drive возвращает аккаунт владельца токена через about.get. */
+    internal fun accountForToken(c: Context, token: String): String? {
+        val url = "$API/about".toHttpUrl().newBuilder().addQueryParameter("fields", "user(emailAddress)").build()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
         return runCatching {
-            GoogleAuthUtil.getToken(c, Account(who, ACCOUNT_TYPE), "oauth2:$SCOPE")
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Diag.log(c, "sync", "не удалось определить аккаунт Google Диска: HTTP ${response.code}")
+                    return@use null
+                }
+                JSONObject(response.body?.string().orEmpty()).optJSONObject("user")
+                    ?.optString("emailAddress")?.takeIf { it.isNotBlank() }
+            }
+        }.getOrElse { e ->
+            Diag.log(c, "sync", "не удалось определить аккаунт Google Диска: ${e.javaClass.simpleName}")
             null
-        }.getOrElse { e -> (e as? UserRecoverableAuthException)?.intent }
+        }
     }
 
     /** Проверка входа: спрашиваем у Google служебную папку приложения.
@@ -143,12 +165,16 @@ object GoogleDrive {
     fun check(c: Context): String? {
         val t = token(c)
         if (t.error != null) return t.error
+        return checkAccess(c, t.body ?: return c.getString(R.string.google_no_token))
+    }
+
+    internal fun checkAccess(c: Context, token: String): String? {
         val url = "$API/files".toHttpUrl().newBuilder()
             .addQueryParameter("spaces", FOLDER)
             .addQueryParameter("pageSize", "1")
             .addQueryParameter("fields", "files(id,name)")
             .build()
-        val req = Request.Builder().url(url).header("Authorization", "Bearer ${t.body}").build()
+        val req = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
         return runCatching {
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -165,21 +191,6 @@ object GoogleDrive {
             Diag.log(c, "sync", "проверка Google Диска не прошла: ${e.message}")
             c.getString(R.string.google_check_fail, e.message ?: "")
         }
-    }
-
-    /** Проверка с терпением. Сразу после согласия Google отвечает
-     *  «NeedRemoteConsent»: доступ человек выдал, а сервер токена ещё не в курсе.
-     *  Даём ему несколько секунд и пробуем снова, а на экран согласия зовём только
-     *  тогда, когда Google сам его просит. */
-    fun checkPatiently(c: Context, tries: Int = 3, pauseMs: Long = 3000L): String? {
-        var err = check(c)
-        var left = tries
-        while (err != null && left > 0 && token(c).needConsent) {
-            runCatching { Thread.sleep(pauseMs) }
-            err = check(c)
-            left--
-        }
-        return err
     }
 
     // ---------------- Файл синхронизации и книги ----------------
@@ -205,10 +216,9 @@ object GoogleDrive {
         if (t.error != null) return t
         val tok = t.body ?: return Text(error = c.getString(R.string.google_no_token))
         val found = find(c, tok, name)
-        if (found.error != null) return Text(error = found.error, needConsent = found.needConsent)
+        if (found.error != null) return Text(error = found.error)
         val id = found.id ?: return Text()
-        val got = media(c, tok, id)
-        return Text(body = got.body, error = got.error, needConsent = got.needConsent)
+        return media(c, tok, id)
     }
 
     /** Записать файл синхронизации по имени. null — получилось. */
@@ -321,7 +331,7 @@ object GoogleDrive {
     // ---------------- Запросы к Диску ----------------
 
     /** Что нашлось по имени. [id] == null — файла нет. */
-    private class Found(val id: String? = null, val error: String? = null, val needConsent: Boolean = false)
+    private class Found(val id: String? = null, val error: String? = null)
 
     /** Один файл служебной папки, как его отдаёт Диск. */
     private class Remote(val id: String, val name: String, val size: Long)

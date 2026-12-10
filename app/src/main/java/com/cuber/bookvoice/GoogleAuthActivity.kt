@@ -1,190 +1,110 @@
 package com.cuber.bookvoice
 
-import android.accounts.AccountManager
 import android.app.Activity
-import android.content.Intent
+import android.app.PendingIntent
 import android.os.Bundle
-import android.util.Base64
 import android.widget.Toast
-import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import androidx.activity.ComponentActivity
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.ResolvableApiException
-import com.google.android.gms.common.api.Scope
-import org.json.JSONObject
 
-/**
- * Вход в Google (28.09.2026).
- *
- * Браузерный вход Google для Android-приложений запрещён, поэтому окно входа
- * показывает сама библиотека Google: она даёт выбрать аккаунт в телефоне и
- * спросить доступ к служебной папке приложения. Нам остаётся запомнить, каким
- * аккаунтом вошли, — по нему потом молча берётся токен ([GoogleDrive.token]).
- *
- * Своего экрана у окна нет: оно нужно только чтобы Google показал свой запрос.
- *
- * 28.09.2026, первая проверка на телефоне: Google отвечает УСПЕХом, но с
- * неразрешённым запросом — в ответе лежит [AuthorizationResult.hasResolution] и
- * `pendingIntent` с экраном согласия. Токена и имени аккаунта в таком ответе ещё
- * нет, поэтому раньше вход обрывался сразу («аккаунт в ответе не назван»).
- * Теперь мы сначала запускаем этот экран, а имя аккаунта берём из ответа уже
- * после согласия: сперва из библиотеки, затем из токена-идентификатора, а если
- * на телефоне всего один гугловый аккаунт — прямо из него.
- */
-class GoogleAuthActivity : Activity() {
+/** Окно для запроса доступа к служебной папке Google Диска. */
+class GoogleAuthActivity : ComponentActivity() {
+
+    private var awaitingConsent = false
+    private val consent = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { reply ->
+        awaitingConsent = false
+        val data = reply.data
+        if (reply.resultCode != Activity.RESULT_OK || data == null) {
+            Diag.log(this, "sync", "вход в Google: экран согласия закрылся без результата")
+            fail()
+            return@registerForActivityResult
+        }
+        runCatching { Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data) }
+            .onSuccess(::onAuthorization)
+            .onFailure(::authorizationFailed)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!GoogleDrive.available()) {
-            Diag.log(this, "sync", "вход в Google: на телефоне нет библиотеки Google Play")
+        if (!GoogleDrive.available(this)) {
+            Diag.log(this, "sync", "вход в Google: сервисы Google Play недоступны")
             toast(getString(R.string.google_no_play))
             finish()
             return
         }
-        ask()
+        awaitingConsent = savedInstanceState?.getBoolean(AWAITING_CONSENT) == true
+        if (!awaitingConsent) ask()
     }
 
-    /** Запрос доступа. Если Google захочет показать свой экран (выбор аккаунта или
-     *  согласие), он вернёт «разрешимую» ошибку — её и запускаем. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(AWAITING_CONSENT, awaitingConsent)
+        super.onSaveInstanceState(outState)
+    }
+
     private fun ask() {
-        val request = AuthorizationRequest.builder()
-            .setRequestedScopes(
-                listOf(
-                    Scope("openid"),
-                    Scope("email"),
-                    Scope(GoogleDrive.SCOPE),
-                )
-            )
-            .build()
-        Identity.getAuthorizationClient(this)
-            .authorize(request)
-            .addOnSuccessListener { result -> onResult(result) }
-            .addOnFailureListener { e ->
-                if (e is ResolvableApiException) {
-                    runCatching { e.startResolutionForResult(this, REQ_AUTH) }.onFailure {
-                        Diag.log(this, "sync", "вход в Google: экран согласия не открылся")
-                        fail()
-                    }
-                } else {
-                    Diag.log(this, "sync", "вход в Google: ${e.javaClass.simpleName} " +
-                        (e as? ApiException)?.statusCode.orEmptyStatus())
-                    fail()
-                }
+        Identity.getAuthorizationClient(this).authorize(GoogleDrive.authorizationRequest())
+            .addOnSuccessListener(::onAuthorization)
+            .addOnFailureListener { error ->
+                if (error is ResolvableApiException) launchConsent(error.resolution)
+                else authorizationFailed(error)
             }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_AUTH) return
-        if (data == null) {
-            Diag.log(this, "sync", "вход в Google: владелец закрыл экран согласия")
-            fail()
-            return
-        }
-        val result = runCatching {
-            Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data)
-        }.getOrNull()
-        if (result == null) {
-            Diag.log(this, "sync", "вход в Google: ответ без результата")
-            fail()
-            return
-        }
-        onResult(result)
-    }
-
-    /** Ответ Google: либо «покажи человеку экран согласия», либо готовый доступ. */
-    private fun onResult(result: AuthorizationResult) {
+    private fun onAuthorization(result: AuthorizationResult) {
+        if (isFinishing || isDestroyed) return
         if (result.hasResolution()) {
-            val pending = result.pendingIntent
-            if (pending == null) {
-                Diag.log(this, "sync", "вход в Google: ответ просит согласие, а экрана нет")
-                fail()
-                return
-            }
-            runCatching {
-                startIntentSenderForResult(pending.intentSender, REQ_AUTH, null, 0, 0, 0)
-            }.onFailure {
-                Diag.log(this, "sync", "вход в Google: экран согласия не открылся " +
-                    "(${it.javaClass.simpleName})")
-                fail()
-            }
+            launchConsent(result.pendingIntent)
             return
         }
-        finishWith(result)
-    }
-
-    /** Доступ выдан — запоминаем аккаунт. Почта нужна как имя аккаунта для
-     *  тихого получения токена; без неё вход считать несостоявшимся. */
-    private fun finishWith(result: AuthorizationResult) {
-        val email = emailOf(result)
-        if (email.isNullOrBlank()) {
-            Diag.log(this, "sync", "вход в Google: аккаунт в ответе не назван (${describe(result)})")
+        val token = result.accessToken
+        if (token.isNullOrBlank()) {
+            Diag.log(this, "sync", "вход в Google: ответ без токена доступа")
             fail()
             return
         }
-        GoogleDrive.saveAccount(applicationContext, email)
-        Diag.log(this, "sync", "вход в Google: $email, доступов ${result.grantedScopes?.size ?: 0}")
-        // Сразу проверяем, что доступ к папке приложения действительно есть.
-        // Сразу после согласия Google бывает отвечает «NeedRemoteConsent»: доступ
-        // выдан, а сервер токена ещё не в курсе. Поэтому проверка терпеливая, а
-        // если Google всё-таки просит свой экран — показываем его.
+        val app = applicationContext
         Thread {
-            val err = GoogleDrive.checkPatiently(applicationContext)
-            val consent = if (err != null) GoogleDrive.consentIntent(applicationContext) else null
+            val email = GoogleDrive.accountForToken(app, token)
+            val error = if (email == null) app.getString(R.string.google_login_fail)
+                        else GoogleDrive.checkAccess(app, token)
             runOnUiThread {
-                if (err == null) {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (email != null && error == null) {
+                    GoogleDrive.saveAccount(app, email)
                     toast(getString(R.string.google_login_ok))
                 } else {
-                    Diag.log(applicationContext, "sync", "после входа: $err; экран согласия: ${consent != null}")
-                    if (consent != null) {
-                        toast(getString(R.string.google_consent_asking))
-                        runCatching { startActivity(consent) }
-                    } else {
-                        toast(getString(R.string.google_login_fail))
-                    }
+                    toast(error ?: getString(R.string.google_login_fail))
                 }
                 finish()
             }
         }.start()
     }
 
-    /** Чем вошли. Способы по порядку: как назвала библиотека, поле `email` в
-     *  токене-идентификаторе и, наконец, единственный гугловый аккаунт телефона. */
-    private fun emailOf(result: AuthorizationResult): String? {
-        runCatching { result.toGoogleSignInAccount()?.email }.getOrNull()
-            ?.takeIf { it.isNotBlank() }?.let { return it }
-        emailFromToken(result.accessToken)?.let { return it }
-        return googleAccounts().singleOrNull()
-    }
-
-    private fun googleAccounts(): List<String> = runCatching {
-        AccountManager.get(this).getAccountsByType(ACCOUNT_TYPE).map { it.name }
-    }.getOrDefault(emptyList())
-
-    /** Токен-идентификатор (JWT) состоит из трёх частей через точку; во второй
-     *  лежит полезная нагрузка, а в ней — почта владельца. */
-    private fun emailFromToken(token: String?): String? {
-        val parts = token?.split('.') ?: return null
-        if (parts.size != 3) return null
-        return runCatching {
-            val flags = Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
-            val json = String(Base64.decode(parts[1], flags), Charsets.UTF_8)
-            JSONObject(json).optString("email").takeIf { it.isNotBlank() }
-        }.getOrNull()
-    }
-
-    /** Что именно пришло — для журнала, когда почта так и не нашлась. */
-    private fun describe(result: AuthorizationResult): String {
-        val token = result.accessToken
-        val tokenKind = when {
-            token.isNullOrBlank() -> "токена нет"
-            token.count { it == '.' } == 2 -> "токен-идентификатор есть"
-            else -> "токен не идентификатор"
+    private fun launchConsent(pending: PendingIntent?) {
+        if (isFinishing || isDestroyed || awaitingConsent) return
+        if (pending == null) {
+            Diag.log(this, "sync", "вход в Google: ответ просит согласие, а экрана нет")
+            fail()
+            return
         }
-        return "$tokenKind, доступов ${result.grantedScopes?.size ?: 0}, " +
-            "гугловых аккаунтов на телефоне ${googleAccounts().size}"
+        awaitingConsent = true
+        runCatching { consent.launch(IntentSenderRequest.Builder(pending).build()) }
+            .onFailure {
+                awaitingConsent = false
+                authorizationFailed(it)
+            }
+    }
+
+    private fun authorizationFailed(error: Throwable) {
+        if (isFinishing || isDestroyed) return
+        val status = (error as? ApiException)?.statusCode?.let { ", код $it" }.orEmpty()
+        Diag.log(this, "sync", "вход в Google: ${error.javaClass.simpleName}$status")
+        fail()
     }
 
     private fun fail() {
@@ -194,10 +114,7 @@ class GoogleAuthActivity : Activity() {
 
     private fun toast(msg: String) = Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
 
-    private fun Int?.orEmptyStatus(): String = this?.let { "код $it" } ?: ""
-
     private companion object {
-        const val REQ_AUTH = 4181
-        const val ACCOUNT_TYPE = "com.google"
+        const val AWAITING_CONSENT = "awaiting_google_consent"
     }
 }

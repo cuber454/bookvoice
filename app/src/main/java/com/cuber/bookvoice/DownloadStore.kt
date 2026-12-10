@@ -135,7 +135,7 @@ object DownloadStore {
             Diag.log(ctx, "opds", "SAF-папка не пишет (createDocument): ${e.message}")
             val real = runCatching {
                 if (!AllFiles.granted(ctx)) return@runCatching null
-                val dir = AllFiles.resolveDir(tree.toUri()) ?: return@runCatching null
+                val dir = AllFiles.resolveDir(ctx, tree.toUri()) ?: return@runCatching null
                 val under = if (clean != null) File(dir, clean) else dir
                 if (!under.isDirectory) under.mkdirs()
                 val f = uniqueFile(under, base, ext)

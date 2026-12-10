@@ -458,7 +458,7 @@ internal object BookDelete {
         val treeStr = prefs(context).getString(LibraryActivity.KEY_TREE, null) ?: return null
         if (!AllFiles.granted(context)) return null
         val tree = runCatching { treeStr.toUri() }.getOrNull() ?: return null
-        val dir = AllFiles.resolveDir(tree) ?: return null
+        val dir = AllFiles.resolveDir(context, tree) ?: return null
         val docId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull()
             ?: return null
         return TreePaths(dir, docId)

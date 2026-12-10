@@ -308,7 +308,7 @@ class SettingsActivity(private val act: SectionActivity) {
         }
         act.openTreePicker { uri ->
             if (uri == null) return@openTreePicker
-            val dir = runCatching { AllFiles.resolveDir(uri) }.getOrNull()
+            val dir = runCatching { AllFiles.resolveDir(act, uri) }.getOrNull()
             if (dir == null) {
                 toast(getString(R.string.scan_folders_not_disk))
                 return@openTreePicker
@@ -3295,7 +3295,7 @@ class SettingsActivity(private val act: SectionActivity) {
      *  окне Google; у нас остаётся только имя аккаунта, а токен берётся молча и
      *  нигде не хранится. Там, где сервисов Google нет, так и говорим. */
     private fun googleAction() {
-        if (!GoogleDrive.available()) {
+        if (!GoogleDrive.available(act)) {
             toast(getString(R.string.google_no_play))
             return
         }
@@ -3609,7 +3609,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 // SAF-запись не вышла (MixPlorer и т.п. не умеют createDocument).
                 // Если папке можно сопоставить реальный путь — она заработает
                 // через «Доступ ко всем файлам» (AllFiles), папку не трогаем.
-                val dir = AllFiles.resolveDir(tree)
+                val dir = AllFiles.resolveDir(act, tree)
                 if (dir == null) {
                     toast(getString(R.string.backup_dir_unwritable))
                     return@runOnUiThread

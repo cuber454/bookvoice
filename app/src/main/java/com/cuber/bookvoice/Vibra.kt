@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
 
 /**
  * Вибрация-подтверждение действий (msg1254). Тактильный дубль речевого тоста:
@@ -28,6 +29,31 @@ object Vibra {
 
     /** «Не получилось»: ошибка. Двойной толчок — не спутать с «готово». */
     fun error(ctx: Context) = pulse(ctx, longArrayOf(0, 120, 90, 120))
+
+    /** Короткое подтверждение выбора в каталоге. */
+    internal fun selection(ctx: Context, durationMs: Long) {
+        val v = vibrator(ctx) ?: return
+        if (!v.hasVibrator()) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                vibrateOnAndroid7(v, longArrayOf(0, durationMs))
+            }
+        }
+    }
+
+    private fun vibrator(ctx: Context): Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
+    } else {
+        ctx.getSystemService(Vibrator::class.java)
+    }
+
+    /** Android 7 поддерживает шаблоны через Vibrator, VibrationEffect появился в Android 8. */
+    @Suppress("DEPRECATION")
+    private fun vibrateOnAndroid7(vibrator: Vibrator, pattern: LongArray) {
+        vibrator.vibrate(pattern, -1)
+    }
 
     /** НИЗ ШКАЛЫ (08.10.2026; с 12.10.2026 служит только ползункам — толчок у
      *  края списка снесён). Значение на пределе, дальше некуда — отвечаем одним
@@ -64,7 +90,7 @@ object Vibra {
             Diag.log(ctx, "vibra", "толчок ($what) пропущен: «Вибрация действий» выключена")
             return
         }
-        val v = ctx.getSystemService(Vibrator::class.java)
+        val v = vibrator(ctx)
         if (v == null || !v.hasVibrator()) {
             Diag.log(ctx, "vibra", "толчок ($what) пропущен: системе нечем вибрировать")
             return
@@ -112,7 +138,7 @@ object Vibra {
             2 -> 255
             else -> 170
         }
-        val v = ctx.getSystemService(Vibrator::class.java) ?: return
+        val v = vibrator(ctx) ?: return
         if (!v.hasVibrator()) return
         val pattern = longArrayOf(0, 150, 130, 150)
         try {
@@ -121,8 +147,7 @@ object Vibra {
                     VibrationEffect.createWaveform(pattern, intArrayOf(0, amp, 0, amp), -1)
                 )
             } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(pattern, -1)
+                vibrateOnAndroid7(v, pattern)
             }
         } catch (_: Exception) {
         }
@@ -137,7 +162,7 @@ object Vibra {
             Diag.log(ctx, "vibra", "толчок пропущен: «Вибрация действий» выключена")
             return
         }
-        val v = ctx.getSystemService(Vibrator::class.java)
+        val v = vibrator(ctx)
         if (v == null || !v.hasVibrator()) {
             Diag.log(ctx, "vibra", "толчок пропущен: системе нечем вибрировать")
             return
@@ -148,8 +173,7 @@ object Vibra {
                 // Канал «специальные возможности» — внутри [vibrate].
                 vibrate(v, VibrationEffect.createWaveform(pattern, -1))
             } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(pattern, -1)
+                vibrateOnAndroid7(v, pattern)
             }
         } catch (e: Exception) {
             Diag.log(ctx, "vibra", "толчок не вышел: ${e.message}")

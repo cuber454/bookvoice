@@ -1662,14 +1662,11 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (!AllFiles.granted(this)) return@runCatching null
         val tail = uri.path?.substringAfter("!/", "")?.takeIf { it.isNotEmpty() }
             ?: return@runCatching null
-        for (root in listOf("/storage/emulated/0/", "/sdcard/")) {
-            val f = File(root + tail)
-            if (f.isFile) {
-                Diag.log(this, "activity", "книга прочитана по пути: ${f.absolutePath}")
-                return@runCatching f.readBytes()
-            }
-        }
-        null
+        val root = AllFiles.primaryStorageDirectory(this)?.canonicalFile ?: return@runCatching null
+        val file = File(root, tail).canonicalFile
+        if (!file.path.startsWith(root.path + File.separator) || !file.isFile) return@runCatching null
+        Diag.log(this, "activity", "книга прочитана по пути: ${file.absolutePath}")
+        file.readBytes()
     }.getOrNull()
 
     /** msg6042: дозаполнить серию книги в записи полки. null — делать нечего:

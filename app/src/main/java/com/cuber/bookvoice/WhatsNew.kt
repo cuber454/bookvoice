@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.core.content.edit
+import androidx.core.content.pm.PackageInfoCompat
 
 /**
  * Окно «Что нового» после обновления (#18, msg4113-4141).
@@ -240,12 +241,9 @@ object WhatsNew {
     private fun prefs(c: Context): SharedPreferences =
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** versionCode установленного приложения: `longVersionCode` — с Android 9,
-     *  у нас minSdk 24, поэтому поле `versionCode` под проверкой версии. */
-    @Suppress("DEPRECATION")
     private fun currentCode(c: Context): Int = runCatching {
         val pi = c.packageManager.getPackageInfo(c.packageName, 0)
-        if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt() else pi.versionCode
+        PackageInfoCompat.getLongVersionCode(pi).toInt()
     }.getOrDefault(0)
 
     /** Заведены ли новости для этой версии — по этому признаку вход «Что нового»

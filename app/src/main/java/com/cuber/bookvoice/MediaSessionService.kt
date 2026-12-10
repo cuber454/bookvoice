@@ -17,6 +17,7 @@ import android.os.Looper
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
+import androidx.core.content.IntentCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
@@ -573,14 +574,8 @@ class MediaSessionService : Service() {
         fun isUp(): Boolean = instance?.foregroundStarted == true
     }
 
-    /** Клавиша из интента медиа-кнопки. На Android 13+ нужен типизированный
-     *  вызов, иначе система отдаёт null. */
-    private fun keyEventOf(intent: Intent): KeyEvent? = if (Build.VERSION.SDK_INT >= 33) {
-        intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-    } else {
-        @Suppress("DEPRECATION")
-        intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
-    }
+    private fun keyEventOf(intent: Intent): KeyEvent? =
+        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
 
     /** Метаданные сессии (название книги) — для системной медиа-карточки.
      *  Название Media3 берёт из состояния плеера-переводчика

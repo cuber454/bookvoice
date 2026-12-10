@@ -333,7 +333,7 @@ object BackupStore {
      *  список/удаление (MixPlorer и т.п.); зовётся после записи реальным путём. */
     private fun pruneReal(context: Context, keep: Int) {
         val tree = dirUri(context) ?: return
-        val dir = AllFiles.resolveDir(tree) ?: return
+        val dir = AllFiles.resolveDir(context, tree) ?: return
         val files = dir.listFiles { f -> f.isFile && f.name.startsWith(FILE_PREFIX) } ?: return
         if (files.size <= keep) return
         files.sortedByDescending { it.lastModified() }

@@ -3,7 +3,6 @@ package com.cuber.bookvoice
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Environment
 import android.provider.DocumentsContract
 import android.view.LayoutInflater
 import android.view.View
@@ -167,16 +166,16 @@ class FileBrowser(
 
     /** Первый показ за окно: определить доступ и войти в запомненную папку. */
     private fun start() {
+        val root = if (AllFiles.granted(act)) AllFiles.primaryStorageDirectory(act) else null
         mode = when {
-            AllFiles.granted(act) -> MODE_DISK
+            root != null -> MODE_DISK
             lib.treeUri() != null -> MODE_SAF
             else -> MODE_NONE
         }
-        if (mode == MODE_DISK) {
-            val root = Environment.getExternalStorageDirectory()
+        if (root != null) {
             rootKey = runCatching { root.canonicalPath }.getOrNull() ?: root.absolutePath
             homeKey = lib.treeUri()?.let { s ->
-                runCatching { AllFiles.resolveDir(s.toUri())?.canonicalPath }.getOrNull()
+                runCatching { AllFiles.resolveDir(act, s.toUri())?.canonicalPath }.getOrNull()
             }
             val saved = prefs.getString(KEY_FOLDER, null)
             currentKey = when {

@@ -9,7 +9,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.os.Build
+import androidx.core.content.ContextCompat
 import android.os.SystemClock
 
 /**
@@ -199,12 +199,7 @@ object FaceDownPause {
             addAction(Intent.ACTION_SCREEN_ON)
         }
         runCatching {
-            if (Build.VERSION.SDK_INT >= 33) {
-                c.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                c.registerReceiver(receiver, filter)
-            }
+            ContextCompat.registerReceiver(c, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             registered = true
             // Чтение могли начать уже с погашенным экраном — тогда SCREEN_OFF мы
             // не увидим, а следить надо.
