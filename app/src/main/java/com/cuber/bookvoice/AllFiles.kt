@@ -143,11 +143,13 @@ object AllFiles {
         val dir = resolveDir(tree) ?: return false
         return try {
             if (!dir.isDirectory) dir.mkdirs()
-            val f = File(dir, "BookVoice_probe")
-            f.writeBytes(byteArrayOf(1))
-            val ok = f.exists()
-            f.delete()
-            ok
+            val f = File.createTempFile("BookVoice_probe_", ".tmp", dir)
+            try {
+                f.writeBytes(byteArrayOf(1))
+                true
+            } finally {
+                f.delete()
+            }
         } catch (_: Exception) {
             false
         }

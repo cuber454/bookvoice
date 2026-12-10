@@ -1,6 +1,14 @@
 package com.cuber.bookvoice
 
+import android.Manifest
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+
+internal enum class SettingsPicker {
+    BOOK_FOLDER, SCAN_FOLDER, BACKUP_FOLDER, SYNC_FOLDER, BACKUP_FILE, SYNC_FILE,
+}
 
 /** Окно «Настройки» (редизайн msg1676+): открывается ПОВЕРХ полки из меню «⋮»
  *  Библиотеки, как книга (и поверх читалки из её «⋮» — читалка закрывается,
@@ -15,20 +23,59 @@ class SettingsWindowActivity : SectionActivity() {
 
     private val settings = SettingsActivity(this)
 
-    // msg5730: раздел, открытый до пересоздания окна (смена размера текста).
-    // Пусто — обычный вход, начинаем с корневого меню.
-    private var restoreGroup: String? = null
+    private var restoreState: Bundle? = null
+    private var pendingPicker: SettingsPicker? = null
+    private var pendingCallRewind: String? = null
+
+    private val treePicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree(), ::acceptSelection)
+    private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument(), ::acceptSelection)
+    private val callPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val rewind = pendingCallRewind
+        pendingCallRewind = null
+        if (rewind != null) settings.onCallPermissionResult(granted, rewind)
+    }
+
+    private fun acceptSelection(uri: Uri?) {
+        val picker = pendingPicker
+        pendingPicker = null
+        if (picker != null && uri != null) settings.onPickerResult(picker, uri)
+    }
+
+    internal fun pick(action: SettingsPicker) {
+        if (pendingPicker != null) return
+        LibraryActivity.suppressNextAutoOpen = true
+        pendingPicker = action
+        try {
+            when (action) {
+                SettingsPicker.BACKUP_FILE -> filePicker.launch(arrayOf("*/*"))
+                SettingsPicker.SYNC_FILE -> filePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                else -> treePicker.launch(null)
+            }
+        } catch (_: android.content.ActivityNotFoundException) {
+            pendingPicker = null
+            Toast.makeText(this, R.string.settings_picker_unavailable, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    internal fun requestCallPermission(rewind: String) {
+        if (pendingCallRewind != null) return
+        pendingCallRewind = rewind
+        callPermission.launch(Manifest.permission.READ_PHONE_STATE)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // До super: buildSection зовётся из SectionActivity.onCreate, и к этому
-        // моменту имя раздела уже должно быть прочитано.
-        restoreGroup = savedInstanceState?.getString(KEY_GROUP)
+        // Результат пикера может прийти уже в новый экземпляр окна.
+        restoreState = savedInstanceState
+        pendingPicker = SettingsPicker.entries.firstOrNull { it.name == savedInstanceState?.getString(KEY_PICKER) }
+        pendingCallRewind = savedInstanceState?.getString(KEY_CALL_REWIND)
         super.onCreate(savedInstanceState)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString(KEY_GROUP, settings.groupName())
+        settings.saveNavigation(outState)
+        outState.putString(KEY_PICKER, pendingPicker?.name)
+        outState.putString(KEY_CALL_REWIND, pendingCallRewind)
     }
 
     override fun buildSection(intent: android.content.Intent?) {
@@ -36,16 +83,17 @@ class SettingsWindowActivity : SectionActivity() {
         // объявляет свой window title; перенос фокуса на заголовок Jieshuo на свежем
         // окне роняет — имя должно жить в самом окне (тот же фикс, что полке 0.3.80).
         setTitle(getString(R.string.settings_title))
-        settings.build(container, intent)
+        settings.build(container)
         // Пересоздание после смены размера текста: вернуть тот же раздел, иначе
         // человек окажется в корне и не поймёт, применилось ли вообще.
-        settings.restoreGroup(restoreGroup)
+        restoreState?.let(settings::restoreNavigation)
+        restoreState = null
     }
 
     override fun resumeSection(arrival: Boolean) {
         // Первый показ окна — свежий вход: фокус на заголовок окна (msg1666).
         // Возвраты из пикеров флаг не получают — фокус не трогаем (msg1465).
-        settings.resume(byTab = arrival)
+        settings.resume()
     }
 
     override fun onSectionBackKey(): Boolean = settings.onBackKey()
@@ -67,14 +115,10 @@ class SettingsWindowActivity : SectionActivity() {
         // из Настроек. Временный движок для списков гасит сам набор (VoicePicker),
         // когда список закрыт, — за него тут не отвечаем.
         settings.shutdownSample()
-        // Возврат с этого окна на полку не должен прыгать в последнюю книгу:
-        // полка покажется «снизу», и её resume это воспринял бы как старт.
-        // Страховка поверх rootBack (там флаг ставится раньше, до finish()).
-        if (isFinishing) LibraryActivity.suppressNextAutoOpen = true
     }
 
     companion object {
-        /** Имя открытого раздела в снимке состояния окна (msg5730). */
-        private const val KEY_GROUP = "settings_group"
+        private const val KEY_PICKER = "settings_picker"
+        private const val KEY_CALL_REWIND = "settings_call_rewind"
     }
 }
