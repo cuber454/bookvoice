@@ -6,6 +6,7 @@ import android.os.SystemClock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.core.content.edit
 
 /**
  * СКОЛЬКО ЧЕЛОВЕК ЧИТАЕТ СЕГОДНЯ (08.12.2026, окно «Книга и место»).
@@ -46,7 +47,7 @@ object DayRead {
         sinceDay = ""
         if (start == 0L || day.isEmpty() || day != today) return
         val add = (SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
-        p.edit().putLong(KEY_PREFIX + day, get(p, day) + add).apply()
+        p.edit { putLong(KEY_PREFIX + day, get(p, day) + add) }
         trim(p, today)
     }
 

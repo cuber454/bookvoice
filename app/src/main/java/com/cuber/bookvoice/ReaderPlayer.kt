@@ -1,10 +1,12 @@
 package com.cuber.bookvoice
 
 import android.os.Looper
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
@@ -27,6 +29,7 @@ import com.google.common.util.concurrent.ListenableFuture
  * колбэке, — по той же причине, что и раньше: система решает play/pause по
  * опубликованному состоянию, а оно может отстать.
  */
+@OptIn(UnstableApi::class)
 class ReaderPlayer(
     looper: Looper,
     private val titleOf: () -> String?,
@@ -95,18 +98,12 @@ class ReaderPlayer(
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        when (seekCommand) {
-            Player.COMMAND_SEEK_TO_NEXT,
-            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> {
-                log("media3: команда сессии «следующее»")
-                onSkip(1)
-            }
-
-            Player.COMMAND_SEEK_TO_PREVIOUS,
-            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> {
-                log("media3: команда сессии «предыдущее»")
-                onSkip(-1)
-            }
+        if (seekCommand == Player.COMMAND_SEEK_TO_NEXT || seekCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) {
+            log("media3: команда сессии «следующее»")
+            onSkip(1)
+        } else if (seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS || seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) {
+            log("media3: команда сессии «предыдущее»")
+            onSkip(-1)
         }
         return Futures.immediateVoidFuture()
     }

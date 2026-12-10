@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 
 /** Переход в группу обсуждения BookVoice (msg3008, msg3502, msg3903).
  *
@@ -32,8 +33,8 @@ object AuthorContact {
     private const val INVITE_HASH = "GgrlS9Rl_lU3Njk6"
 
     fun open(act: Activity) {
-        if (!launch(act, Intent(Intent.ACTION_VIEW, Uri.parse("tg://join?invite=$INVITE_HASH")))) {
-            launch(act, Intent(Intent.ACTION_VIEW, Uri.parse(INVITE_URL)))
+        if (!launch(act, Intent(Intent.ACTION_VIEW, "tg://join?invite=$INVITE_HASH".toUri()))) {
+            launch(act, Intent(Intent.ACTION_VIEW, INVITE_URL.toUri()))
         }
     }
 

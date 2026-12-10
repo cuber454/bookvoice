@@ -13,6 +13,8 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import androidx.core.content.edit
+import androidx.core.net.toUri
 
 /**
  * Синхронизация между устройствами (msg6046…6074): в папке облака лежит один
@@ -207,7 +209,7 @@ object SyncStore {
         prefs(c).getString(KEY_CLOUD, null)?.takeIf { it.isNotBlank() }
 
     fun setChosen(c: Context, kind: String) {
-        prefs(c).edit().putString(KEY_CLOUD, kind).apply()
+        prefs(c).edit { putString(KEY_CLOUD, kind) }
     }
 
     /** Каким местом работаем: выбор владельца, а пока его нет — по входам
@@ -274,10 +276,10 @@ object SyncStore {
 
 
     fun dirUri(c: Context): Uri? =
-        prefs(c).getString(KEY_DIR, null)?.let { Uri.parse(it) }
+        prefs(c).getString(KEY_DIR, null)?.let { it.toUri() }
 
     fun setDir(c: Context, tree: Uri) {
-        prefs(c).edit().putString(KEY_DIR, tree.toString()).apply()
+        prefs(c).edit { putString(KEY_DIR, tree.toString()) }
     }
 
     /** Переносим ли и книги, или только места чтения. */
@@ -287,7 +289,7 @@ object SyncStore {
     fun diskNew(c: Context): Int = prefs(c).getInt(KEY_DISK_N, -1)
 
     private fun setDiskNew(c: Context, n: Int) {
-        prefs(c).edit().putInt(KEY_DISK_N, n).apply()
+        prefs(c).edit { putInt(KEY_DISK_N, n) }
     }
 
     fun lastAt(c: Context): Long = prefs(c).getLong(KEY_LAST_AT, 0L)
@@ -299,7 +301,7 @@ object SyncStore {
     fun folderFor(c: Context): Uri? {
         dirUri(c)?.let { return it }
         prefs(c).getString(LibraryActivity.KEY_TREE, null)?.let {
-            val u = Uri.parse(it)
+            val u = it.toUri()
             if (isCloud(u)) return u
         }
         return BackupStore.dirUri(c)
@@ -350,7 +352,7 @@ object SyncStore {
             Diag.log(app, "sync", "фоновая синхронизация пропущена: сети нет")
             return
         }
-        prefs(app).edit().putLong(KEY_LAST_AUTO, now).apply()
+        prefs(app).edit { putLong(KEY_LAST_AUTO, now) }
         Thread { runCatching { sync(app, withBooks = false) } }.start()
     }
 
@@ -757,7 +759,7 @@ object SyncStore {
     private class Src(val file: File, val temp: File?)
 
     private fun uploadSource(c: Context, rec: BookRecord): Src? {
-        val uri = Uri.parse(rec.uri)
+        val uri = rec.uri.toUri()
         if (rec.uri.startsWith("file:")) {
             val own = uri.path?.let { File(it) }
             if (own != null && own.isFile) return Src(own, null)
@@ -779,10 +781,10 @@ object SyncStore {
      *  Не узнали — 0: тогда размер не сравниваем, решает имя. */
     private fun sizeOf(c: Context, uri: String): Long = runCatching {
         if (uri.startsWith("file:")) {
-            File(Uri.parse(uri).path ?: "").length()
+            File(uri.toUri().path ?: "").length()
         } else {
             c.contentResolver.query(
-                Uri.parse(uri), arrayOf(OpenableColumns.SIZE), null, null, null,
+                uri.toUri(), arrayOf(OpenableColumns.SIZE), null, null, null,
             )?.use { cur -> if (cur.moveToFirst()) cur.getLong(0) else 0L } ?: 0L
         }
     }.getOrDefault(0L)
@@ -842,7 +844,7 @@ object SyncStore {
             if (m.cn.isNotBlank()) o.put("cn", m.cn)
             arr.put(o)
         }
-        prefs(c).edit().putString(KEY_DEL, arr.toString()).apply()
+        prefs(c).edit { putString(KEY_DEL, arr.toString()) }
     }
 
     private fun parseMarks(arr: JSONArray?): List<Mark> {
@@ -907,12 +909,12 @@ object SyncStore {
             // был бы мусором. Файл в папке владельца не трогаем — его удаляет
             // только явное «удалить с файлом» на самом устройстве.
             if (rec.uri.startsWith("file:")) {
-                val f = Uri.parse(rec.uri).path?.let { File(it) }
+                val f = rec.uri.toUri().path?.let { File(it) }
                 if (f != null && f.path.startsWith(c.filesDir.path)) {
                     runCatching { f.delete() }
                 }
             }
-            BookCache.remove(c, Uri.parse(rec.uri))
+            BookCache.remove(c, rec.uri.toUri())
             hideFromScan(c, rec.uri)
             // 09.12.2026: ключ метки, а не книги: по нему moveDeleted находит файл
             // на Диске (в нём ещё и облачное имя).
@@ -943,7 +945,7 @@ object SyncStore {
     private fun hideFromScan(c: Context, uri: String) {
         val p = prefs(c)
         val set = (p.getStringSet(KEY_HIDDEN, null) ?: emptySet()).toMutableSet()
-        if (set.add(uri)) p.edit().putStringSet(KEY_HIDDEN, set).apply()
+        if (set.add(uri)) p.edit { putStringSet(KEY_HIDDEN, set) }
     }
 
     // ---------------- Ручной путь: файл уносим сами (msg6086) ----------------
@@ -1000,7 +1002,7 @@ object SyncStore {
     }
 
     private fun setCarry(c: Context, books: List<SBook>, quotes: List<Quote>, del: List<Mark>) {
-        prefs(c).edit().putString(KEY_CARRY, root(books, quotes, del).toString()).apply()
+        prefs(c).edit { putString(KEY_CARRY, root(books, quotes, del).toString()) }
     }
 
     private fun finish(c: Context, r: Result): Result {
@@ -1028,10 +1030,10 @@ object SyncStore {
         if (r.error == null && r.moved > 0) {
             text += " " + c.getString(R.string.sync_moved, r.moved)
         }
-        prefs(c).edit()
-            .putLong(KEY_LAST_AT, System.currentTimeMillis())
-            .putString(KEY_LAST_RESULT, text)
-            .apply()
+        prefs(c).edit {
+                putLong(KEY_LAST_AT, System.currentTimeMillis())
+                .putString(KEY_LAST_RESULT, text)
+            }
         Diag.log(c, "sync", "синхронизация: $text")
         return r
     }
@@ -1259,7 +1261,7 @@ object SyncStore {
     private fun writeBm(c: Context, uri: String, list: List<Bm>) {
         val arr = JSONArray()
         list.forEach { arr.put(JSONObject().put("ch", it.ch).put("s", it.s).put("t", it.t)) }
-        prefs(c).edit().putString("bookmarks_$uri", arr.toString()).apply()
+        prefs(c).edit { putString("bookmarks_$uri", arr.toString()) }
     }
 
     private fun countNewQuotes(c: Context, remote: List<Quote>): Int {

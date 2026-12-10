@@ -1,5 +1,6 @@
 package com.cuber.bookvoice
 
+import android.app.Application
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -83,7 +84,7 @@ object SilentKeepAlive {
      *  нет» не отличить отказ трека от засыпания гарнитуры. */
     fun start(c: Context) {
         if (track != null) return
-        appCtx = c.applicationContext
+        appCtx = c.applicationContext as? Application
         val lvl = level(c)
         val amp = LEVELS[lvl - 1]
         val res = runCatching { build(amp) }
@@ -152,7 +153,7 @@ object SilentKeepAlive {
     @Volatile private var voiceHold = false
 
     /** Контекст для строк журнала: подновления идут по таймеру, без аргументов. */
-    private var appCtx: Context? = null
+    private var appCtx: Application? = null
 
     private var nudgePending = false
     private var nudges = 0
@@ -165,7 +166,7 @@ object SilentKeepAlive {
      *  (в файловом звук играет наш плеер, там ничего не нужно). */
     fun directPhraseStarted(c: Context) {
         voiceHold = true
-        appCtx = c.applicationContext
+        appCtx = c.applicationContext as? Application
         if (track == null) start(c)
         scheduleNudge()
     }

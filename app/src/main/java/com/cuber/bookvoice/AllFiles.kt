@@ -5,10 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.Settings
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
+import androidx.core.net.toUri
 
 /** «Доступ ко всем файлам» (msg1170/1172): железная запись в любую папку.
  *
@@ -81,11 +83,11 @@ object AllFiles {
         }
         val attempts = listOf(
             "страница доступа приложения" to Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-                .setData(Uri.parse("package:${context.packageName}")),
+                .setData("package:${context.packageName}".toUri()),
             "общий список «Доступ ко всем файлам»" to
                 Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
             "страница приложения в настройках" to Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                .setData(Uri.parse("package:${context.packageName}")),
+                .setData("package:${context.packageName}".toUri()),
         )
         for ((what, intent) in attempts) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -103,7 +105,7 @@ object AllFiles {
      *  /storage/emulated/0, остальные тома Android монтирует в /storage/<том>
      *  (так выглядит и карта MixPlorer: 0A99-3BD7:Books → /storage/0A99-3BD7/Books).
      *  Не можем сопоставить (чужой sandbox-провайдер) → null, остаёмся на SAF. */
-    fun resolveDir(tree: Uri): File? {
+    fun resolveDir(context: Context, tree: Uri): File? {
         return try {
             val doc = DocumentsContract.getTreeDocumentId(tree)
             val colon = doc.indexOf(':')
@@ -111,7 +113,10 @@ object AllFiles {
             val volume = doc.substring(0, colon)
             var rel = doc.substring(colon + 1)
             val root = when {
-                volume == "primary" -> Environment.getExternalStorageDirectory()
+                volume == "primary" -> primaryStorageDirectory(context) ?: return null
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                    context.getSystemService(StorageManager::class.java)?.storageVolumes
+                        ?.firstOrNull { it.uuid.equals(volume, ignoreCase = true) }?.directory ?: return null
                 else -> File("/storage/$volume")
             }
             if (!root.isDirectory) return null
@@ -122,11 +127,19 @@ object AllFiles {
         }
     }
 
+    internal fun primaryStorageDirectory(context: Context): File? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.getSystemService(StorageManager::class.java)?.primaryStorageVolume?.directory
+        } else {
+            // StorageVolume.directory доступен начиная с Android 11.
+            Environment.getExternalStorageDirectory()
+        }
+
     /** Записать файл реальным путём в папку выбранного дерева. Вернёт File или
      *  null (нет доступа / не сопоставилось / запись не удалась). */
     fun writeViaRealPath(context: Context, tree: Uri, name: String, bytes: ByteArray): File? {
         if (!granted(context)) return null
-        val dir = resolveDir(tree) ?: return null
+        val dir = resolveDir(context, tree) ?: return null
         return try {
             if (!dir.isDirectory) dir.mkdirs()
             val f = File(dir, name)
@@ -140,7 +153,7 @@ object AllFiles {
     /** Проверка реальным путём: можем ли создать и удалить файл в папке дерева. */
     fun probeViaRealPath(context: Context, tree: Uri): Boolean {
         if (!granted(context)) return false
-        val dir = resolveDir(tree) ?: return false
+        val dir = resolveDir(context, tree) ?: return false
         return try {
             if (!dir.isDirectory) dir.mkdirs()
             val f = File(dir, "BookVoice_probe")

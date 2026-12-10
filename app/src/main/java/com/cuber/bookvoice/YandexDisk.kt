@@ -15,6 +15,8 @@ import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import androidx.core.content.edit
+import androidx.core.net.toUri
 
 /**
  * Вход в Яндекс и папка приложения на Яндекс.Диске (msg6098…6114).
@@ -91,8 +93,12 @@ object YandexDisk {
     fun user(c: Context): String? = prefs(c).getString(KEY_USER, null)
 
     fun reset(c: Context) {
-        prefs(c).edit().remove(KEY_TOKEN).remove(KEY_USER)
-            .remove(KEY_VERIFIER).remove(KEY_STATE).apply()
+        prefs(c).edit {
+            remove(KEY_TOKEN)
+            remove(KEY_USER)
+            remove(KEY_VERIFIER)
+            remove(KEY_STATE)
+        }
     }
 
     /** Адрес страницы согласия. Открываем его системным браузером: своего экрана
@@ -100,11 +106,11 @@ object YandexDisk {
     fun loginUrl(c: Context): String {
         val verifier = randomToken(32)
         val state = randomToken(16)
-        prefs(c).edit().putString(KEY_VERIFIER, verifier).putString(KEY_STATE, state).apply()
+        prefs(c).edit { putString(KEY_VERIFIER, verifier).putString(KEY_STATE, state) }
         val challenge = base64Url(
             MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
         )
-        return Uri.parse(AUTH_URL).buildUpon()
+        return AUTH_URL.toUri().buildUpon()
             .appendQueryParameter("response_type", "code")
             .appendQueryParameter("client_id", CLIENT_ID)
             .appendQueryParameter("redirect_uri", REDIRECT)
@@ -147,9 +153,12 @@ object YandexDisk {
                     Diag.log(c, "sync", "вход в Яндекс: отказ ($why)")
                     return c.getString(R.string.yandex_login_fail)
                 }
-                p.edit().putString(KEY_TOKEN, token)
-                    .remove(KEY_VERIFIER).remove(KEY_STATE).apply()
-                whoami(token)?.let { p.edit().putString(KEY_USER, it).apply() }
+                p.edit {
+                    putString(KEY_TOKEN, token)
+                    remove(KEY_VERIFIER)
+                    remove(KEY_STATE)
+                }
+                whoami(token)?.let { p.edit { putString(KEY_USER, it) } }
                 Diag.log(c, "sync", "вход в Яндекс выполнен")
                 null
             }
@@ -268,7 +277,7 @@ object YandexDisk {
             // limit по умолчанию — 20, для полки этого мало; 1000 — потолок Диска.
             // fields сужает ответ до имени и размера: полный список тянет ещё и
             // ссылки на каждый файл, а они нам здесь не нужны.
-            val url = Uri.parse(API).buildUpon()
+            val url = API.toUri().buildUpon()
                 .appendQueryParameter("path", dir)
                 .appendQueryParameter("limit", "1000")
                 .appendQueryParameter("fields", "_embedded.items.name,_embedded.items.size")
@@ -312,7 +321,7 @@ object YandexDisk {
     private fun ensureDir(c: Context, dir: String): String? {
         val t = token(c) ?: return c.getString(R.string.yandex_no_token)
         return try {
-            val url = Uri.parse(API).buildUpon()
+            val url = API.toUri().buildUpon()
                 .appendQueryParameter("path", dir)
                 .build()
                 .toString()
@@ -340,7 +349,7 @@ object YandexDisk {
     fun moveToTrash(c: Context, name: String): String? {
         val t = token(c) ?: return c.getString(R.string.yandex_no_token)
         return try {
-            val url = Uri.parse("$API/move").buildUpon()
+            val url = "$API/move".toUri().buildUpon()
                 .appendQueryParameter("from", "$BOOKS_DIR/$name")
                 .appendQueryParameter("path", "$TRASH_DIR/$name")
                 .appendQueryParameter("overwrite", "true")
@@ -409,7 +418,7 @@ object YandexDisk {
      *  «файла ещё нет» (404) считаем пустым ответом, а не ошибкой: у файла
      *  синхронизации это первый прогон, файл создаётся только сейчас. */
     private fun fileLink(c: Context, token: String, op: String, path: String, missingOk: Boolean): Text {
-        val url = Uri.parse("$API/$op").buildUpon()
+        val url = "$API/$op".toUri().buildUpon()
             .appendQueryParameter("path", path)
             .apply { if (op == "upload") appendQueryParameter("overwrite", "true") }
             .build()

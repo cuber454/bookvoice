@@ -107,7 +107,7 @@ object Diag {
         val day = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val info = runCatching {
             val pi = c.packageManager.getPackageInfo(c.packageName, 0)
-            val code = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+            val code = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pi)
             (pi.versionName ?: "?") to code
         }.getOrDefault("?" to 0L)
         log(

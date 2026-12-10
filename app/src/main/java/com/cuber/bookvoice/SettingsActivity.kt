@@ -30,10 +30,12 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import com.cuber.bookvoice.databinding.ActivitySettingsBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
+import androidx.core.net.toUri
 
 /** Разделы настроек (0.3.32): главный экран — список групп, внутри — свой короткий список. */
 private enum class Group(@param:StringRes val titleRes: Int, @param:StringRes val hintRes: Int) {
@@ -306,7 +308,7 @@ class SettingsActivity(private val act: SectionActivity) {
         }
         act.openTreePicker { uri ->
             if (uri == null) return@openTreePicker
-            val dir = runCatching { AllFiles.resolveDir(uri) }.getOrNull()
+            val dir = runCatching { AllFiles.resolveDir(act, uri) }.getOrNull()
             if (dir == null) {
                 toast(getString(R.string.scan_folders_not_disk))
                 return@openTreePicker
@@ -360,11 +362,10 @@ class SettingsActivity(private val act: SectionActivity) {
     private fun requestPhonePerm() {
         act.requestPermission(Manifest.permission.READ_PHONE_STATE) { granted ->
             if (granted) {
-                val e = prefs.edit().putString(
-                    MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_CONTINUE,
-                )
-                pendingCallRewind?.let { e.putString(MainActivity.KEY_AFTER_CALL_REWIND, it) }
-                e.apply()
+                prefs.edit {
+                    putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_CONTINUE)
+                    pendingCallRewind?.let { putString(MainActivity.KEY_AFTER_CALL_REWIND, it) }
+                }
                 pendingCallRewind = null
                 toast(getString(R.string.after_call_continue))
             } else {
@@ -381,6 +382,7 @@ class SettingsActivity(private val act: SectionActivity) {
      *  (страница его не использует). */
     fun build(container: ViewGroup, intent: Intent?) {
         binding = ActivitySettingsBinding.inflate(act.layoutInflater)
+        binding.tvTitle.markAccessibilityHeading()
         container.addView(binding.root, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -675,7 +677,7 @@ class SettingsActivity(private val act: SectionActivity) {
             // Строка «каким способом читаю» переписывается на месте: пометки
             // стёрты, и ответ изменился.
             refreshRows()
-            binding.tvTitle.announceForAccessibility(
+            binding.tvTitle.showStatus(
                 if (wasDirect) {
                     // Живой плеер держит решение до нового запуска чтения: не
                     // обещаем, что способ сменится сейчас же.
@@ -741,7 +743,7 @@ class SettingsActivity(private val act: SectionActivity) {
             ExpertPrefs.setOn(act, false)
             Diag.log(act, "ui", "экспериментальные настройки: выключены из настроек")
             showMenu()
-            binding.tvTitle.announceForAccessibility("Экспериментальные настройки выключены")
+            binding.tvTitle.showStatus("Экспериментальные настройки выключены")
         }
     }
 
@@ -756,7 +758,7 @@ class SettingsActivity(private val act: SectionActivity) {
             "ui",
             "экспериментальные: чистка PDF «$what» — ${if (on) "включена" else "выключена"}",
         )
-        binding.tvTitle.announceForAccessibility(
+        binding.tvTitle.showStatus(
             "$what: ${if (on) "включено" else "выключено"}. " +
                 "Книга разберётся заново при следующем открытии"
         )
@@ -773,7 +775,7 @@ class SettingsActivity(private val act: SectionActivity) {
             "ui",
             "экспериментальные: разбор «$what» — ${if (on) "включен" else "выключен"}",
         )
-        binding.tvTitle.announceForAccessibility(
+        binding.tvTitle.showStatus(
             "$what: ${if (on) "включено" else "выключено"}. " +
                 "Книги разберутся заново при следующем открытии"
         )
@@ -798,7 +800,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 // Строку переписываем на месте, раздел не пересобираем: фокус
                 // диктора остаётся на этой же строке.
                 refreshRows()
-                binding.tvTitle.announceForAccessibility(
+                binding.tvTitle.showStatus(
                     "Заготовок впрок: $next, это около ${ExpertPrefs.prefetchChars(next)} знаков впереди"
                 )
             }
@@ -823,7 +825,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 Diag.log(act, "ui", "экспериментальные: по одной фразе — ${onePhraseLabel(next)}")
                 d.dismiss()
                 refreshRows()
-                binding.tvTitle.announceForAccessibility("По одной фразе: ${onePhraseLabel(next)}")
+                binding.tvTitle.showStatus("По одной фразе: ${onePhraseLabel(next)}")
             }
             .setNegativeButton(R.string.toc_close, null)
             .show()
@@ -835,7 +837,7 @@ class SettingsActivity(private val act: SectionActivity) {
     private fun speakReadingMode() {
         val text = ReadingMode.long(act)
         Diag.log(act, "ui", "экспериментальные: каким способом читаю — $text")
-        binding.tvTitle.announceForAccessibility(text)
+        binding.tvTitle.showStatus(text)
     }
 
     /** Как называется положение ручки «по одной фразе» ([ExpertPrefs.onePhrase]). */
@@ -851,18 +853,18 @@ class SettingsActivity(private val act: SectionActivity) {
     private fun runEngineProbe() {
         if (ReaderEngine.player?.sounding == true) {
             Diag.log(act, "ui", "опытные: проба движка не запущена — идёт чтение")
-            binding.tvTitle.announceForAccessibility("Сначала останови чтение")
+            binding.tvTitle.showStatus("Сначала останови чтение")
             return
         }
         val pkg = prefs.getString(MainActivity.KEY_ENGINE, null)
         Diag.log(act, "ui", "опытные: проба движка ${pkg ?: "системный"}")
-        binding.tvTitle.announceForAccessibility(
+        binding.tvTitle.showStatus(
             "Проверяю движок: файлы, скорость, стык. Это займёт полминуты. " +
                 "Он может заговорить вслух — так и надо."
         )
         EngineProbe(act, pkg).start { text ->
             Diag.log(act, "ui", "опытные: проба движка — $text")
-            binding.tvTitle.announceForAccessibility(text)
+            binding.tvTitle.showStatus(text)
         }
     }
 
@@ -901,7 +903,7 @@ class SettingsActivity(private val act: SectionActivity) {
         }
         refreshRows()
         scrollTop()
-        binding.tvTitle.announceForAccessibility(getString(g.titleRes))
+        binding.tvTitle.showStatus(getString(g.titleRes))
     }
 
     private fun buildVoiceGroup() {
@@ -985,21 +987,22 @@ class SettingsActivity(private val act: SectionActivity) {
         override fun currentEngine(): String? = prefs.getString(MainActivity.KEY_ENGINE, null)
 
         override fun engineApplied(pkg: String) {
-            prefs.edit().putString(MainActivity.KEY_ENGINE, pkg).apply()
+            prefs.edit { putString(MainActivity.KEY_ENGINE, pkg) }
             // Перечитку текущего предложения (msg5604) набор делает сам — уже
             // после того, как движок действительно сменился.
         }
 
         override fun voiceApplied(v: Voice, lang: String?) {
-            val e = prefs.edit().putString(MainActivity.KEY_VOICE, v.name)
-            // 29.10.2026 (жалоба Сержа по скриншоту: «выбрал белорусский голос, а
-            // в строке „Язык“ остался русский»). Раньше язык не переписывался,
-            // если не совпадал с прежним выбором, и в настройках оставалась пара
-            // «ru + белорусский голос» — язык строки и язык записи расходились с
-            // тем, что человек слышит. Выбранный ГОЛОС конкретнее языка-фильтра,
-            // поэтому его язык пишем всегда; [lang] из набора — тот же код.
-            e.putString(MainActivity.KEY_VOICE_LANG, lang ?: VoicePick.codeOf(v))
-            e.apply()
+            prefs.edit {
+                putString(MainActivity.KEY_VOICE, v.name)
+                // 29.10.2026 (жалоба Сержа по скриншоту: «выбрал белорусский голос, а
+                // в строке „Язык“ остался русский»). Раньше язык не переписывался,
+                // если не совпадал с прежним выбором, и в настройках оставалась пара
+                // «ru + белорусский голос» — язык строки и язык записи расходились с
+                // тем, что человек слышит. Выбранный ГОЛОС конкретнее языка-фильтра,
+                // поэтому его язык пишем всегда; [lang] из набора — тот же код.
+                putString(MainActivity.KEY_VOICE_LANG, lang ?: VoicePick.codeOf(v))
+            }
             if (MainActivity.active?.player?.isReady == true) {
                 MainActivity.active?.player?.selectVoice(v.name)
             }
@@ -1021,7 +1024,7 @@ class SettingsActivity(private val act: SectionActivity) {
         }
 
         override fun langApplied(code: String) {
-            prefs.edit().putString(MainActivity.KEY_VOICE_LANG, code).apply()
+            prefs.edit { putString(MainActivity.KEY_VOICE_LANG, code) }
         }
 
         override fun redraw() = refreshRows()
@@ -1273,27 +1276,27 @@ class SettingsActivity(private val act: SectionActivity) {
             // Ничего не отмечено нарочно: наборы — это не «одно из», а выбор
             // действия, и подсвечивать нечего, если стоит свой набор.
             .setSingleChoiceItems(items, -1) { d, which ->
-                val e = prefs.edit()
-                when (which) {
-                    0 -> {
-                        for (k in jumpPlayKeys) e.putBoolean(k, true)
-                        e.putBoolean("reading_jump_play_detail", false)
+                prefs.edit {
+                    when (which) {
+                        0 -> {
+                            for (k in jumpPlayKeys) putBoolean(k, true)
+                            putBoolean("reading_jump_play_detail", false)
+                        }
+                        1 -> {
+                            putBoolean(MainActivity.KEY_TAP_TO_PLAY, true)
+                            putBoolean(MainActivity.KEY_TOC_PLAY, true)
+                            putBoolean(MainActivity.KEY_BM_PLAY, false)
+                            putBoolean(MainActivity.KEY_SEARCH_PLAY, false)
+                            putBoolean(MainActivity.KEY_NAV_PLAY, false)
+                            putBoolean("reading_jump_play_detail", false)
+                        }
+                        2 -> {
+                            for (k in jumpPlayKeys) putBoolean(k, false)
+                            putBoolean("reading_jump_play_detail", false)
+                        }
+                        else -> putBoolean("reading_jump_play_detail", true)
                     }
-                    1 -> {
-                        e.putBoolean(MainActivity.KEY_TAP_TO_PLAY, true)
-                        e.putBoolean(MainActivity.KEY_TOC_PLAY, true)
-                        e.putBoolean(MainActivity.KEY_BM_PLAY, false)
-                        e.putBoolean(MainActivity.KEY_SEARCH_PLAY, false)
-                        e.putBoolean(MainActivity.KEY_NAV_PLAY, false)
-                        e.putBoolean("reading_jump_play_detail", false)
-                    }
-                    2 -> {
-                        for (k in jumpPlayKeys) e.putBoolean(k, false)
-                        e.putBoolean("reading_jump_play_detail", false)
-                    }
-                    else -> e.putBoolean("reading_jump_play_detail", true)
                 }
-                e.apply()
                 Diag.log(act, "reading", "«Чтение»: читать сразу после перехода — ${jumpPlayLabel()}")
                 d.dismiss()
                 rebuildCurrentGroup()
@@ -1359,7 +1362,7 @@ class SettingsActivity(private val act: SectionActivity) {
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 val v = valueOf(progress)
-                prefs.edit().putFloat(key, v).apply()
+                prefs.edit { putFloat(key, v) }
                 apply(v)
                 announce(v)
                 label.text = getString(labelRes, rateLabel(v))
@@ -1405,7 +1408,7 @@ class SettingsActivity(private val act: SectionActivity) {
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 val v = progress / 100f
-                prefs.edit().putFloat(key, v).apply()
+                prefs.edit { putFloat(key, v) }
                 apply(v)
                 announce(progress)
                 label.text = getString(labelRes, progress)
@@ -1592,7 +1595,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 ParsePrefs.setMode(act, mode)
                 Diag.log(act, "ui", "разбор книги: ${parseModeLabel(mode)}")
                 refreshRows()
-                binding.tvTitle.announceForAccessibility(
+                binding.tvTitle.showStatus(
                     getString(R.string.settings_parse_changed, parseModeLabel(mode))
                 )
             }
@@ -1622,7 +1625,7 @@ class SettingsActivity(private val act: SectionActivity) {
         MaterialAlertDialogBuilder(act)
             .setTitle(if (forward) R.string.jump_fwd_dialog else R.string.jump_back_dialog)
             .setSingleChoiceItems(labels, checked) { d, which ->
-                prefs.edit().putInt(key, MainActivity.JUMP_STEPS[which]).apply()
+                prefs.edit { putInt(key, MainActivity.JUMP_STEPS[which]) }
                 d.dismiss()
                 refreshRows()
             }
@@ -1760,7 +1763,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 ),
                 cur,
             ) { d, which ->
-                prefs.edit().putString(key, values[which]).apply()
+                prefs.edit { putString(key, values[which]) }
                 d.dismiss()
                 refreshRows()
             }
@@ -1809,7 +1812,7 @@ class SettingsActivity(private val act: SectionActivity) {
         MaterialAlertDialogBuilder(act)
             .setTitle(title)
             .setSingleChoiceItems(labels, idx) { d, which ->
-                prefs.edit().putString(key, MainActivity.GESTURE_ACTIONS[which].first).apply()
+                prefs.edit { putString(key, MainActivity.GESTURE_ACTIONS[which].first) }
                 d.dismiss()
                 refreshRows()
             }
@@ -1836,10 +1839,12 @@ class SettingsActivity(private val act: SectionActivity) {
                     ),
                     startIndex(),
                 ) { d, which ->
-                    prefs.edit().putString(
-                        MainActivity.KEY_START,
-                        if (which == 0) MainActivity.START_LIBRARY else MainActivity.START_LAST,
-                    ).apply()
+                    prefs.edit {
+                        putString(
+                            MainActivity.KEY_START,
+                            if (which == 0) MainActivity.START_LIBRARY else MainActivity.START_LAST,
+                        )
+                    }
                     d.dismiss()
                     refreshRows()
                 }
@@ -1857,10 +1862,12 @@ class SettingsActivity(private val act: SectionActivity) {
                     ),
                     if (prefs.getString(MainActivity.KEY_EXIT, MainActivity.EXIT_LIBRARY) == MainActivity.EXIT_LIBRARY) 0 else 1,
                 ) { d, which ->
-                    prefs.edit().putString(
-                        MainActivity.KEY_EXIT,
-                        if (which == 0) MainActivity.EXIT_LIBRARY else MainActivity.EXIT_DESKTOP,
-                    ).apply()
+                    prefs.edit {
+                        putString(
+                            MainActivity.KEY_EXIT,
+                            if (which == 0) MainActivity.EXIT_LIBRARY else MainActivity.EXIT_DESKTOP,
+                        )
+                    }
                     d.dismiss()
                     refreshRows()
                 }
@@ -1883,7 +1890,7 @@ class SettingsActivity(private val act: SectionActivity) {
             MaterialAlertDialogBuilder(act)
                 .setTitle(R.string.play_long_dialog)
                 .setSingleChoiceItems(playLongOptions.map { it.first }.toTypedArray(), checked) { d, which ->
-                    prefs.edit().putString(MainActivity.KEY_PLAY_LONG, playLongOptions[which].second).apply()
+                    prefs.edit { putString(MainActivity.KEY_PLAY_LONG, playLongOptions[which].second) }
                     d.dismiss()
                     refreshRows()
                 }
@@ -1938,7 +1945,7 @@ class SettingsActivity(private val act: SectionActivity) {
         jumpBackRow = addValueButton { pickJumpSteps(MainActivity.KEY_JUMP_BACK, forward = false) }
         refreshRows()
         scrollTop()
-        binding.tvTitle.announceForAccessibility(getString(R.string.controls_group_title))
+        binding.tvTitle.showStatus(getString(R.string.controls_group_title))
     }
 
     private fun buildLibraryGroup() {
@@ -2029,10 +2036,12 @@ class SettingsActivity(private val act: SectionActivity) {
                     OPDS_READABLE_FORMATS.map { it.second }.toTypedArray(),
                     dlFormatIndex(),
                 ) { d, which ->
-                    prefs.edit().putString(
-                        OpdsPrefs.KEY_DL_FMT,
-                        OPDS_READABLE_FORMATS[which].first,
-                    ).apply()
+                    prefs.edit {
+                        putString(
+                            OpdsPrefs.KEY_DL_FMT,
+                            OPDS_READABLE_FORMATS[which].first,
+                        )
+                    }
                     d.dismiss()
                     refreshRows()
                 }
@@ -2091,7 +2100,7 @@ class SettingsActivity(private val act: SectionActivity) {
             )
         }
         scrollTop()
-        binding.tvTitle.announceForAccessibility(getString(R.string.show_group_title))
+        binding.tvTitle.showStatus(getString(R.string.show_group_title))
     }
 
     /** Выбор, что писать в строке места (12.11.2026, просьба Сержа). Вариантов
@@ -2152,7 +2161,7 @@ class SettingsActivity(private val act: SectionActivity) {
         backupDirRow = addValueButton { pickBackupDirAction() }
         refreshRows()
         scrollTop()
-        binding.tvTitle.announceForAccessibility(getString(R.string.backup_group_title))
+        binding.tvTitle.showStatus(getString(R.string.backup_group_title))
     }
 
     /** Подраздел «Синхронизация» (0.4.86, msg7020). Порядок — по частоте: сперва
@@ -2192,7 +2201,7 @@ class SettingsActivity(private val act: SectionActivity) {
         syncLastRow = addValueText()
         refreshRows()
         scrollTop()
-        binding.tvTitle.announceForAccessibility(getString(R.string.sync_title))
+        binding.tvTitle.showStatus(getString(R.string.sync_title))
     }
 
     /** Обмен файлом вручную — для тех, у кого облака нет. */
@@ -2379,7 +2388,7 @@ class SettingsActivity(private val act: SectionActivity) {
             isChecked = prefs.getBoolean(key, def)
             isClickable = true
             setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(key, checked).apply()
+                prefs.edit { putBoolean(key, checked) }
             }
             setPadding(dp(4), dp(2), dp(4), dp(2))
         }
@@ -2413,7 +2422,7 @@ class SettingsActivity(private val act: SectionActivity) {
             isChecked = prefs.getBoolean(key, def)
             isClickable = true
             setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(key, checked).apply()
+                prefs.edit { putBoolean(key, checked) }
                 onChange?.invoke(checked)
             }
             setPadding(dp(4), dp(2), dp(4), dp(2))
@@ -2610,7 +2619,7 @@ class SettingsActivity(private val act: SectionActivity) {
         val tree = treeUri()
         folderRow?.text = valueLine(
             getString(R.string.folder_title),
-            if (tree == null) getString(R.string.folder_none) else folderLabel(Uri.parse(tree))
+            if (tree == null) getString(R.string.folder_none) else folderLabel(tree.toUri())
         )
         val extraN = ScanFolders.list(act).size
         scanFoldersRow?.text = valueLine(
@@ -2792,14 +2801,14 @@ class SettingsActivity(private val act: SectionActivity) {
                     requestPhonePerm()
                     return@setSingleChoiceItems
                 }
-                val e = prefs.edit()
-                if (which == 0) {
-                    e.putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_STOP)
-                } else {
-                    e.putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_CONTINUE)
-                    e.putString(MainActivity.KEY_AFTER_CALL_REWIND, rewinds[which - 1])
+                prefs.edit {
+                    if (which == 0) {
+                        putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_STOP)
+                    } else {
+                        putString(MainActivity.KEY_AFTER_CALL, MainActivity.AFTER_CALL_CONTINUE)
+                        putString(MainActivity.KEY_AFTER_CALL_REWIND, rewinds[which - 1])
+                    }
                 }
-                e.apply()
                 Diag.log(act, "reading", "«Чтение»: после звонка — ${afterCallLabel()}")
                 d.dismiss()
                 rebuildCurrentGroup()
@@ -2830,7 +2839,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 ),
                 cur,
             ) { d, which ->
-                prefs.edit().putString(MainActivity.KEY_START_REWIND, values[which]).apply()
+                prefs.edit { putString(MainActivity.KEY_START_REWIND, values[which]) }
                 d.dismiss()
                 rebuildCurrentGroup()
             }
@@ -2862,7 +2871,7 @@ class SettingsActivity(private val act: SectionActivity) {
             .setTitle(R.string.net_retries_title)
             .setSingleChoiceItems(labels, cur - 1) { d, which ->
                 val n = which + 1
-                prefs.edit().putInt(MainActivity.KEY_NET_RETRIES, n).apply()
+                prefs.edit { putInt(MainActivity.KEY_NET_RETRIES, n) }
                 MainActivity.active?.player?.retries = n
                 d.dismiss()
                 refreshRows()
@@ -2901,7 +2910,7 @@ class SettingsActivity(private val act: SectionActivity) {
             .setTitle(R.string.silent_level_title)
             .setSingleChoiceItems(labels, cur) { d, which ->
                 val lvl = silentLevels[which]
-                prefs.edit().putInt(MainActivity.KEY_SILENT_LEVEL, lvl).apply()
+                prefs.edit { putInt(MainActivity.KEY_SILENT_LEVEL, lvl) }
                 // Поток уже идёт — пересобираем его с новой амплитудой на ходу:
                 // человек слушает гарнитуру и сразу слышит, помогло ли.
                 SilentKeepAlive.levelChanged(act)
@@ -2960,7 +2969,7 @@ class SettingsActivity(private val act: SectionActivity) {
         val next = readerBarsValues[
             (readerBarsValues.indexOf(readerBarsMode()) + 1) % readerBarsValues.size
         ]
-        prefs.edit().putInt(MainActivity.KEY_READER_BARS, next).apply()
+        prefs.edit { putInt(MainActivity.KEY_READER_BARS, next) }
         // Применяем сразу: выбрали на ходу — панель уходит или возвращается, не
         // дожидаясь следующего старта чтения.
         ReaderBars.sync()
@@ -2968,7 +2977,7 @@ class SettingsActivity(private val act: SectionActivity) {
         val row = readerBarsRow ?: return
         val text: CharSequence = valueLine(getString(R.string.reader_bars_title), readerBarsLabel())
         row.text = text
-        row.announceForAccessibility(
+        row.showStatus(
             listOfNotNull(text, readerBarsHint()).joinToString(". ")
         )
     }
@@ -3171,7 +3180,7 @@ class SettingsActivity(private val act: SectionActivity) {
             )
         } catch (_: Exception) {
         }
-        prefs.edit().putString(BackupStore.KEY_DIR, tree.toString()).apply()
+        prefs.edit { putString(BackupStore.KEY_DIR, tree.toString()) }
         toast(getString(R.string.backup_dir_saved))
         refreshRows()
         probeBackupDir(tree)
@@ -3267,7 +3276,7 @@ class SettingsActivity(private val act: SectionActivity) {
         }
         toast(getString(R.string.yandex_opening))
         runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(YandexDisk.loginUrl(act))))
+            startActivity(Intent(Intent.ACTION_VIEW, YandexDisk.loginUrl(act).toUri()))
         }.onFailure {
             Diag.log(act, "sync", "не открылся браузер для входа в Яндекс: ${it.message}")
             toast(getString(R.string.yandex_no_browser))
@@ -3286,7 +3295,7 @@ class SettingsActivity(private val act: SectionActivity) {
      *  окне Google; у нас остаётся только имя аккаунта, а токен берётся молча и
      *  нигде не хранится. Там, где сервисов Google нет, так и говорим. */
     private fun googleAction() {
-        if (!GoogleDrive.available()) {
+        if (!GoogleDrive.available(act)) {
             toast(getString(R.string.google_no_play))
             return
         }
@@ -3600,7 +3609,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 // SAF-запись не вышла (MixPlorer и т.п. не умеют createDocument).
                 // Если папке можно сопоставить реальный путь — она заработает
                 // через «Доступ ко всем файлам» (AllFiles), папку не трогаем.
-                val dir = AllFiles.resolveDir(tree)
+                val dir = AllFiles.resolveDir(act, tree)
                 if (dir == null) {
                     toast(getString(R.string.backup_dir_unwritable))
                     return@runOnUiThread
@@ -3691,7 +3700,7 @@ class SettingsActivity(private val act: SectionActivity) {
                 ),
                 cur,
             ) { d, which ->
-                prefs.edit().putString(BackupStore.KEY_AUTO, values[which]).apply()
+                prefs.edit { putString(BackupStore.KEY_AUTO, values[which]) }
                 d.dismiss()
                 refreshRows()
             }
@@ -3747,7 +3756,7 @@ class SettingsActivity(private val act: SectionActivity) {
             )
         } catch (_: Exception) {
         }
-        prefs.edit().putString(LibraryActivity.KEY_TREE, tree.toString()).apply()
+        prefs.edit { putString(LibraryActivity.KEY_TREE, tree.toString()) }
         toast(getString(R.string.folder_saved) + ". " + getString(R.string.folder_hint))
         refreshRows()
     }

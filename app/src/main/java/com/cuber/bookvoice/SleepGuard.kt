@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.net.toUri
 
 /**
  * «Не засыпать» (msg4705/4709) — состояние энергетических запретов и дороги к
@@ -171,7 +172,7 @@ object SleepGuard {
      *  запроса, false — открыли общий список «Оптимизация батареи» (часть
      *  прошивок окна запроса не поддерживает, там BookVoice надо найти руками). */
     fun requestIgnoreBattery(c: Context): Boolean {
-        val pkg = Uri.parse("package:${c.packageName}")
+        val pkg = "package:${c.packageName}".toUri()
         val asked = start(c, Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg))
         if (!asked) start(c, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         return asked
@@ -217,7 +218,7 @@ object SleepGuard {
     /** Системный экран «О приложении»: на прошивках там же лежат «Автозапуск»,
      *  «Разрешить фоновую активность» и «Батарея». */
     fun openAppDetails(c: Context): Boolean =
-        start(c, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${c.packageName}")))
+        start(c, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${c.packageName}".toUri()))
 
     /** Системный экран «Синтез речи» — выбор движка и вход в его настройки.
      *  Снятие ограничения батареи с самого движка (RHVoice) — то, что реально

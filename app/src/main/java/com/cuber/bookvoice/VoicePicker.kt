@@ -14,6 +14,7 @@ import androidx.appcompat.widget.SwitchCompat
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import androidx.core.content.edit
 
 /** Сколько времени снимок списка голосов считаем свежим (30.10.2026). Меньше
  *  этого срока второй раз к движку не ходим: заход в панель голоса сразу за
@@ -295,7 +296,7 @@ class VoicePicker(
                 // Тихо, без своего объявления: состояние назовёт сам флажок
                 // («отмечено» / «не отмечено»), как у правил словаря.
                 if (replyCheckSync) return@setOnCheckedChangeListener
-                prefs.edit().putBoolean(MainActivity.KEY_REPLY_ON, checked).apply()
+                prefs.edit { putBoolean(MainActivity.KEY_REPLY_ON, checked) }
                 refresh()
                 host.replyToggled(checked)
             }
@@ -953,7 +954,7 @@ class VoicePicker(
             .setTitle(R.string.pause_keep_title)
             .setSingleChoiceItems(labels, cur) { d, which ->
                 val ms = values[which]
-                prefs.edit().putInt(MainActivity.KEY_PAUSE_KEEP, ms).apply()
+                prefs.edit { putInt(MainActivity.KEY_PAUSE_KEEP, ms) }
                 host.pauseKeepChanged(ms)
                 d.dismiss()
                 refresh()

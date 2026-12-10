@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import androidx.core.net.toUri
 
 /**
  * Запись библиотеки: одна книга. [uri] — content-uri (SAF), по нему же
@@ -198,7 +199,7 @@ object BookStore {
      *  файл стёрся, вторая запись осталась, но книгу открыть нельзя. Кнопка
      *  «Открыть книгу…» и авто-старт должны на такую запись не вести. */
     fun openable(context: Context, uri: String): Boolean {
-        val u = Uri.parse(uri)
+        val u = uri.toUri()
         return try {
             if (u.scheme == "file") {
                 val p = u.path
@@ -292,7 +293,7 @@ object BookStore {
     /** Имя файла по uri для записи без реестра (keyUri жив, записи уже нет):
      *  у content:// это DISPLAY_NAME, у file:// — последний сегмент пути. */
     private fun fileName(context: Context, uri: String): String {
-        val u = Uri.parse(uri)
+        val u = uri.toUri()
         val fromResolver = if (u.scheme == "content") {
             try {
                 context.contentResolver.query(
@@ -346,7 +347,7 @@ object BookStore {
      *     28.09.2026). Прочие ошибки и пустой поток считаем «не знаем»: облачная
      *     папка бывает недоступна минуту, а запись хранит место чтения. */
     fun fileGone(context: Context, uri: String): Boolean {
-        val u = Uri.parse(uri)
+        val u = uri.toUri()
         return when (u.scheme) {
             "file" -> {
                 val path = u.path ?: return false
@@ -412,7 +413,7 @@ object BookStore {
      *  чтобы сказать вслух, сколько книг не видно, пока «Доступ ко всем файлам»
      *  выключен: иначе полка просто выглядит короче, и это похоже на пропажу. */
     fun externalCount(context: Context): Int = all(context).count { rec ->
-        val u = Uri.parse(rec.uri)
+        val u = rec.uri.toUri()
         u.scheme == "file" && externalPath(u.path ?: "")
     }
 

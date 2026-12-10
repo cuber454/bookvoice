@@ -3,7 +3,7 @@ package com.cuber.bookvoice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
+import androidx.core.content.IntentCompat
 import android.view.KeyEvent
 
 /**
@@ -20,12 +20,7 @@ class MediaButtonReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MEDIA_BUTTON) return
-        val key: KeyEvent? = if (Build.VERSION.SDK_INT >= 33) {
-            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
-        }
+        val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
         Diag.log(
             context, "receiver",
             "получено ACTION_MEDIA_BUTTON: ${key?.action?.let { if (it == KeyEvent.ACTION_DOWN) "DOWN" else "UP" } ?: "нет ключа"} " +

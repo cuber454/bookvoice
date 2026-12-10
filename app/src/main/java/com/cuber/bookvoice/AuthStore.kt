@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 
 /**
  * ПЕРЕНОС УЧЁТНЫХ ДАННЫХ В ЗАЩИЩЁННЫЙ ФАЙЛ (08.12.2026, просьба Сержа от 29.11:
@@ -53,9 +54,9 @@ object AuthStore {
         ed.putBoolean(MARK, true)
         ed.apply()
         if (moved > 0) {
-            val rd = reader.edit()
-            for (k in MOVED) rd.remove(k)
-            rd.apply()
+            reader.edit {
+                for (k in MOVED) remove(k)
+            }
         }
         Diag.log(c, "auth", "учётные данные: перенесено ключей $moved, дальше — в «auth» (вне облачного бэкапа)")
     }

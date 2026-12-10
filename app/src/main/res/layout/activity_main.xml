@@ -3,7 +3,6 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/bvBg"
     android:orientation="vertical"
     android:paddingStart="6dp"
     android:paddingTop="6dp"
@@ -35,10 +34,8 @@
                 android:id="@+id/tvHeader"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:accessibilityHeading="true"
                 android:ellipsize="end"
                 android:focusable="true"
-                android:screenReaderFocusable="true"
                 android:maxLines="2"
                 android:paddingStart="4dp"
                 android:paddingTop="2dp"
@@ -54,7 +51,6 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:focusable="true"
-                android:screenReaderFocusable="true"
                 android:maxLines="2"
                 android:paddingStart="4dp"
                 android:paddingEnd="4dp"
@@ -178,7 +174,7 @@
                 android:layout_marginStart="4dp"
                 android:contentDescription="@string/search_mic_cd"
                 android:minWidth="48dp"
-                android:text="🎤"
+                android:text="@string/voice_search_symbol"
                 android:textSize="18sp" />
 
             <!-- 12.11.2026, решение Сержа: кнопку «Найти» убрали. Кнопок в окне и
@@ -287,11 +283,9 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:accessibilityHeading="true"
                 android:accessibilityTraversalBefore="@id/btnVoiceClose"
                 android:ellipsize="end"
                 android:focusable="true"
-                android:screenReaderFocusable="true"
                 android:maxLines="1"
                 android:text="@string/voice_settings"
                 android:textAppearance="?attr/textAppearanceTitleMedium"
@@ -417,7 +411,7 @@
             android:contentDescription="@string/prev_chapter"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="◀ Глава"
+            android:text="@string/btn_short_prev_ch"
             android:textSize="15sp" />
 
         <Button
@@ -429,7 +423,7 @@
             android:contentDescription="@string/next_chapter"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Глава ▶"
+            android:text="@string/btn_short_next_ch"
             android:textSize="15sp" />
     </LinearLayout>
 
@@ -539,7 +533,7 @@
             android:contentDescription="@string/prev_sentence"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Пред."
+            android:text="@string/btn_short_prev_sent"
             android:textSize="12sp"
             app:autoSizeMaxTextSize="12sp"
             app:autoSizeMinTextSize="9sp"
@@ -559,7 +553,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Читать"
+            android:text="@string/btn_short_play"
             android:textSize="13sp"
             app:autoSizeMaxTextSize="13sp"
             app:autoSizeMinTextSize="9sp"
@@ -580,7 +574,7 @@
             android:contentDescription="@string/next_sentence"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="След."
+            android:text="@string/btn_short_next_sent"
             android:textSize="12sp"
             app:autoSizeMaxTextSize="12sp"
             app:autoSizeMinTextSize="9sp"
@@ -607,7 +601,7 @@
             android:contentDescription="@string/voice_settings"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Голос"
+            android:text="@string/settings_group_voice"
             android:textSize="12sp"
             app:autoSizeMaxTextSize="12sp"
             app:autoSizeMinTextSize="9sp"

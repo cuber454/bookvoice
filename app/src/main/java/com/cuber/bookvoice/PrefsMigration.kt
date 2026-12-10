@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 
 /** Переход настроек чтения на новый смысл (24.10.2026).
  *
@@ -80,10 +81,10 @@ object PrefsMigration {
         // Тихий поток: один раз снимаем самовключение прежних сборок.
         if (!p.getBoolean(KEY_SILENT_OFF_DONE, false)) {
             val silentWas = p.getBoolean(MainActivity.KEY_SILENT_KEEPALIVE, false)
-            p.edit()
-                .putBoolean(MainActivity.KEY_SILENT_KEEPALIVE, false)
-                .putBoolean(KEY_SILENT_OFF_DONE, true)
-                .apply()
+            p.edit {
+                    putBoolean(MainActivity.KEY_SILENT_KEEPALIVE, false)
+                    .putBoolean(KEY_SILENT_OFF_DONE, true)
+                }
             Diag.log(
                 c, "settings",
                 "тихий поток («Не давать Bluetooth засыпать») — теперь по умолчанию " +
