@@ -41,15 +41,35 @@ internal object OfficeParser {
      *  шрифты — в память их не берём: [wanted] отбирает по имени. */
     private fun readEntries(data: ByteArray, wanted: Set<String>): HashMap<String, ByteArray> {
         val out = HashMap<String, ByteArray>()
+        val entries = BookZip.index(data)
+        var remaining = BookZip.BOOK_LIMIT
+        if (entries != null) {
+            for (entry in entries) {
+                val key = BookParser.normName(entry.name)
+                if (key !in wanted || key in out) continue
+                val bytes = entry.read(data, remaining)?.takeIf { it.isNotEmpty() } ?: continue
+                out[key] = bytes
+                remaining -= bytes.size
+                if (out.size == wanted.size) break
+            }
+            return out
+        }
         ZipInputStream(ByteArrayInputStream(data)).use { zis ->
             var e = zis.nextEntry
             while (e != null) {
                 if (!e.isDirectory) {
                     val key = BookParser.normName(e.name)
-                    if (key in wanted && key !in out) {
-                        val bytes = zis.readBytes()
-                        if (bytes.isNotEmpty()) out[key] = bytes
-                        if (out.size == wanted.size) break
+                    // 10.12.2026 (слияние PR2 и PR4): ненужные записи не читаем
+                    // вовсе (картинки и стили в docx бывают мегабайтами), а
+                    // нужные — с потолком remaining: обрезок памяти не плодит.
+                    val needed = key in wanted && key !in out
+                    if (needed) {
+                        val bytes = BookZip.readCapped(zis, remaining) ?: break
+                        if (bytes.isNotEmpty()) {
+                            out[key] = bytes
+                            remaining -= bytes.size
+                            if (out.size == wanted.size) break
+                        }
                     }
                 }
                 e = zis.nextEntry

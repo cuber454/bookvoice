@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import java.io.File
 import java.io.OutputStream
+import java.util.zip.ZipFile
 
 /**
  * Куда положить скачанную книгу (0.4.83, msg7004).
@@ -293,135 +294,70 @@ object DownloadStore {
         )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
     }.getOrNull()
 
-    /** Что сохранить и под каким расширением (0.4.69).
-     *
-     *  Каталог помечает упакованные ссылки «+zip», и файл приходит архивом с
-     *  книжным расширением. Разворачиваем один файл книги и сохраняем под его
-     *  собственным расширением. Не вышло (внутри не книга, архив битый, запись
-     *  больше потолка) — сохраняем как есть, но с честным `.zip`: читалка
-     *  открывает архив по содержимому, а имя больше не врёт.
-     *
-     *  Решаем по СОДЕРЖИМОМУ, а не по типу ссылки: архив — это первые байты PK,
-     *  как и везде у нас. Тип ссылки врёт и сам (flibusta отдаёт pdf как
-     *  application/pdf файлом, а fb2 и txt — архивом под тем же «application/
-     *  fb2+zip»/«txt+zip»), а содержимое не врёт никогда. */
+    /** Сохраняем контейнеры EPUB, DOCX и ODT целиком. Из обычного ZIP достаём книгу. */
     fun honestFile(ctx: Context, fmt: OpdsFormat, bytes: ByteArray): Pair<ByteArray, String> {
-        // 06.12.2026: сначала проверяем, что архив ДОШЁЛ ЦЕЛИКОМ. Обрезанный zip
-        // (сервер отдал половину файла) выглядит как скачанная книга, а при
-        // открытии говорит «формат не поддерживается или файл повреждён» —
-        // ровно так Серж и попал: на полке лежали 787 457 байт вместо полной
-        // книги. Центральный каталог zip лежит в конце файла, его подпись
-        // (PK\x05\x06) и ищем.
-        if (BookParser.isZip(bytes) && !zipComplete(bytes)) {
-            Diag.log(ctx, "opds", "книга пришла обрезанной: архив ${bytes.size} байт без конца архива")
-            throw OpdsException("файл пришёл не целиком — сервер оборвал загрузку, попробуй ещё раз")
-        }
-        // 06.12.2026: имя формата врёт и в ОБРАТНУЮ сторону — не архив под
-        // книжным расширением, а голая книга под чужим. Домашний каталог Сержа
-        // отдал FB2, помеченный как EPUB: файл лёг «.epub», а читалка выбирает
-        // разбор ПО РАСШИРЕНИЮ и говорила «формат не поддерживается или файл
-        // повреждён» — книга целая, а открыть нельзя. Смотрим на содержимое и
-        // пишем в имени правду; дальше читалка открывает её своим разбором.
-        if (fmt.ext in zippedFormats) {
-            if (BookParser.isZip(bytes)) return bytes to fmt.ext
-            val real = realExtOf(bytes)
-            if (real != null && real != fmt.ext) {
-                Diag.log(ctx, "opds", "каталог пометил книгу как ${fmt.ext}, внутри $real — сохраняю $real")
-                return bytes to real
-            }
-            return bytes to fmt.ext
-        }
-        if (!BookParser.isZip(bytes)) return bytes to fmt.ext
-        val inner = BookParser.unpackBookFile(bytes)
-        if (inner == null) {
-            Diag.log(
-                ctx, "opds",
-                "книга пришла архивом, а книги внутри нет (${bytes.size} байт) — сохраняю как .zip"
-            )
-            return bytes to ".zip"
-        }
-        Diag.log(
-            ctx, "opds",
-            "книга пришла архивом ${fmt.ext} — разворачиваю: ${bytes.size} → ${inner.first.size} байт, ${inner.second}"
-        )
-        return inner
+        if (!BookParser.isZip(bytes)) return bytes to plainExtension(ctx, fmt, bytes)
+        if (!BookZip.isComplete(bytes)) incompleteZip(ctx, bytes.size.toLong())
+
+        val entries = BookZip.index(bytes)
+        val container = entries?.let { BookZip.containerExtension(bytes, it, odtHint = fmt.ext == ".odt") }
+        return if (container != null) bytes to container else unpackDownload(ctx, fmt, bytes)
     }
 
-    /** То же решение, но когда книга уже лежит файлом (06.12.2026). В байты
-     *  читаем только архив под разбор: он содержит одну книгу и большим не
-     *  бывает, а всё остальное переносим потоком. */
+    /** Файл сохраняется потоком. В память читаем только ZIP, который можем развернуть. */
     private fun honestFile(
         ctx: Context,
         fmt: OpdsFormat,
         source: File,
     ): Pair<Payload, String> {
-        val head = readHead(source, 4096)
-        val zip = BookParser.isZip(head)
-        if (zip && !zipCompleteFile(source)) {
-            Diag.log(ctx, "opds", "книга пришла обрезанной: архив ${source.length()} байт без конца архива")
-            throw OpdsException("файл пришёл не целиком — сервер оборвал загрузку, попробуй ещё раз")
-        }
-        if (fmt.ext in zippedFormats) {
-            if (zip) return Payload.Streamed(source) to fmt.ext
-            val real = realExtOf(head)
-            if (real != null && real != fmt.ext) {
-                Diag.log(ctx, "opds", "каталог пометил книгу как ${fmt.ext}, внутри $real — сохраняю $real")
-                return Payload.Streamed(source) to real
+        val head = source.inputStream().use { input ->
+            val bytes = ByteArray(minOf(source.length(), 4096L).toInt())
+            var read = 0
+            while (read < bytes.size) {
+                val n = input.read(bytes, read, bytes.size - read)
+                if (n <= 0) break
+                read += n
             }
-            return Payload.Streamed(source) to fmt.ext
+            if (read == bytes.size) bytes else bytes.copyOf(read)
         }
-        if (!zip) return Payload.Streamed(source) to fmt.ext
+        val original = Payload.Streamed(source)
+        if (!BookParser.isZip(head)) return original to plainExtension(ctx, fmt, head)
+        if (!BookZip.isComplete(source)) incompleteZip(ctx, source.length())
+        val container = runCatching {
+            ZipFile(source).use { BookZip.containerExtension(it, odtHint = fmt.ext == ".odt") }
+        }.getOrNull()
+        if (container != null) return original to container
+        if (source.length() > BookZip.BOOK_LIMIT) {
+            Diag.log(ctx, "opds", "архив ${source.length()} байт — сохраняю как .zip без распаковки")
+            return original to ".zip"
+        }
         val bytes = source.readBytes()
+        val (result, extension) = honestFile(ctx, fmt, bytes)
+        return (if (result === bytes) original else Payload.Bytes(result)) to extension
+    }
+
+    private fun unpackDownload(ctx: Context, fmt: OpdsFormat, bytes: ByteArray): Pair<ByteArray, String> {
         val inner = BookParser.unpackBookFile(bytes)
         if (inner == null) {
             Diag.log(ctx, "opds", "книга пришла архивом, а книги внутри нет (${bytes.size} байт) — сохраняю как .zip")
-            return Payload.Streamed(source) to ".zip"
+            return bytes to ".zip"
         }
-        Diag.log(
-            ctx, "opds",
-            "книга пришла архивом ${fmt.ext} — разворачиваю: ${bytes.size} → ${inner.first.size} байт, ${inner.second}"
-        )
-        return Payload.Bytes(inner.first) to inner.second
+        Diag.log(ctx, "opds", "книга пришла архивом ${fmt.ext} — разворачиваю: ${bytes.size} → ${inner.first.size} байт, ${inner.second}")
+        return inner
     }
 
-    /** Первые [n] байт файла — по ним узнаём формат, не читая книгу целиком. */
-    private fun readHead(f: File, n: Int): ByteArray {
-        val size = minOf(f.length(), n.toLong()).toInt()
-        if (size <= 0) return ByteArray(0)
-        val out = ByteArray(size)
-        f.inputStream().use { it.read(out) }
-        return out
+    private fun plainExtension(ctx: Context, fmt: OpdsFormat, bytes: ByteArray): String {
+        if (fmt.ext !in zippedFormats) return fmt.ext
+        val real = realExtOf(bytes) ?: return fmt.ext
+        if (real != fmt.ext) {
+            Diag.log(ctx, "opds", "каталог пометил книгу как ${fmt.ext}, внутри $real — сохраняю $real")
+        }
+        return real
     }
 
-    /** Дошёл ли zip целиком, когда он лежит файлом: смотрим только конец. */
-    private fun zipCompleteFile(f: File): Boolean {
-        val len = f.length()
-        if (len < 4) return false
-        val tail = minOf(len, 66L * 1024).toInt()
-        val buf = ByteArray(tail)
-        java.io.RandomAccessFile(f, "r").use { raf ->
-            raf.seek(len - tail)
-            raf.readFully(buf)
-        }
-        for (i in buf.size - 4 downTo 0) {
-            if (buf[i] == 0x50.toByte() && buf[i + 1] == 0x4B.toByte() &&
-                buf[i + 2] == 0x05.toByte() && buf[i + 3] == 0x06.toByte()
-            ) return true
-        }
-        return false
-    }
-
-    /** Дошёл ли zip целиком: ищем подпись конца центрального каталога
-     *  (`PK\x05\x06`) в последних 66 КБ — по формату она не может быть дальше
-     *  (комментарий архива не длиннее 64 КБ). 06.12.2026. */
-    private fun zipComplete(bytes: ByteArray): Boolean {
-        val from = maxOf(0, bytes.size - 66 * 1024)
-        for (i in bytes.size - 4 downTo from) {
-            if (bytes[i] == 0x50.toByte() && bytes[i + 1] == 0x4B.toByte() &&
-                bytes[i + 2] == 0x05.toByte() && bytes[i + 3] == 0x06.toByte()
-            ) return true
-        }
-        return false
+    private fun incompleteZip(ctx: Context, size: Long): Nothing {
+        Diag.log(ctx, "opds", "книга пришла обрезанной: архив $size байт без конца архива")
+        throw OpdsException("файл пришёл не целиком — сервер оборвал загрузку, попробуй ещё раз")
     }
 
     /** Настоящее расширение по первым байтам (06.12.2026). Нужно там, где каталог
