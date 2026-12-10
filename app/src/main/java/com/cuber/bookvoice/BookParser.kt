@@ -22,6 +22,11 @@ object BookParser {
     fun parse(fileName: String, data: ByteArray): BookDocument? {
         val byExt = parseByExt(fileName, data)
         if (byExt != null) return byExt
+        // У пустого или повреждённого офисного документа служебный XML
+        // не должен стать текстом книги при повторном разборе как ZIP.
+        if (fileName.endsWith(".docx", ignoreCase = true) && isOfficePackage(data, docx = true) ||
+            fileName.endsWith(".odt", ignoreCase = true) && isOfficePackage(data, docx = false)
+        ) return null
         // 06.12.2026: расширение может врать — каталог пометил книгу EPUB, а
         // внутри FB2 (или наоборот). Тогда по расширению разбор не находит своё
         // и говорит «формат не поддерживается», хотя книга целая. Пробуем ещё
@@ -59,14 +64,13 @@ object BookParser {
         // расширению ДО общей zip-ветки: иначе epub-парсер не найдёт у них
         // META-INF/container.xml, отвалится в parseZip, тот возьмёт первую
         // запись архива ([Content_Types].xml), прочитает её как «текст» — и
-        // книга откроется мусором вместо «формат не читается». Не вышло
-        // разобрать как office-файл (битая подпись, чужое расширение) —
-        // падаем в обычный zip, как раньше.
+        // книга откроется мусором вместо «формат не читается». Обычный ZIP
+        // читаем по-прежнему, если ему дали офисное расширение по ошибке.
         if (lower.endsWith(".docx")) {
-            return tryParse { OfficeParser.parseDocx(data) } ?: tryParse { parseZip(data) }
+            return tryParse { OfficeParser.parseDocx(data) }
         }
         if (lower.endsWith(".odt")) {
-            return tryParse { OfficeParser.parseOdt(data) } ?: tryParse { parseZip(data) }
+            return tryParse { OfficeParser.parseOdt(data) }
         }
         // HTML читается как есть: текст в файле готов, снимаем разметку.
         // (.xhtml здесь — САМОСТОЯТЕЛЬНЫЙ файл; главы внутри EPUB идут другим
@@ -191,7 +195,7 @@ object BookParser {
         compSize: Long,
         maxEntry: Int,
     ): ByteArray? {
-        if (localOff <= 0 || localOff + 30 > data.size) return null
+        if (localOff < 0 || localOff > data.size - 30) return null
         if (!sig(data, localOff, 0x50, 0x4B, 0x03, 0x04)) return null
         val nameLen = le16(data, localOff + 26)
         val extraLen = le16(data, localOff + 28)
@@ -242,8 +246,14 @@ object BookParser {
         // DOCX/ODT — тоже zip, но их опись лежит в своём месте. Разбираем по
         // расширению раньше общей zip-ветки: та назвала бы книгу по имени
         // внутренней записи ([Content_Types].xml) — на полке вышло бы «файл».
-        if (lower.endsWith(".docx")) return tryParse { OfficeParser.peekDocx(data) } ?: zipMeta(data)
-        if (lower.endsWith(".odt")) return tryParse { OfficeParser.peekOdt(data) } ?: zipMeta(data)
+        if (lower.endsWith(".docx")) {
+            return tryParse { OfficeParser.peekDocx(data) }
+                ?: if (isOfficePackage(data, docx = true)) null else tryParse { zipMeta(data) }
+        }
+        if (lower.endsWith(".odt")) {
+            return tryParse { OfficeParser.peekOdt(data) }
+                ?: if (isOfficePackage(data, docx = false)) null else tryParse { zipMeta(data) }
+        }
         if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")) {
             return tryParse { HtmlParser.peek(data) }
         }
@@ -273,6 +283,24 @@ object BookParser {
         zis.nextEntry
     } catch (_: Exception) {
         null
+    }
+
+    /** Достаточно опознать структуру пакета, даже если на полке прочитан лишь префикс файла. */
+    private fun isOfficePackage(data: ByteArray, docx: Boolean): Boolean {
+        ZipInputStream(ByteArrayInputStream(data)).use { zis ->
+            while (true) {
+                val entry = nextEntry(zis) ?: return false
+                if (entry.isDirectory) continue
+                val name = normName(entry.name)
+                if (docx) {
+                    if (name == "[content_types].xml" || name == "word/document.xml") return true
+                } else {
+                    if (name == "content.xml") return true
+                    if (name == "mimetype" && String(readPrefix(zis, 64), Charsets.US_ASCII) ==
+                        "application/vnd.oasis.opendocument.text") return true
+                }
+            }
+        }
     }
 
     private fun zipMeta(data: ByteArray): BookMeta? {
@@ -1483,6 +1511,7 @@ object BookParser {
             if (head != null) {
                 close()
                 title = head
+                if (p.notes.isNotEmpty()) cur.add(NoteParagraph("", emptyList(), p.notes))
                 continue
             }
             if (p.text.isBlank() && p.notes.isEmpty()) continue
