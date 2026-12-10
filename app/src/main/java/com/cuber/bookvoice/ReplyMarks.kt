@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 
 /**
  * Знаки, которыми в книге помечена прямая речь: настройка и её хранение
@@ -94,17 +95,17 @@ object ReplyMarks {
         val clean = normalize(list)
         val cleanKnown = knownOf(known, clean)
         if (remembered) {
-            p.edit()
-                .putString(BOOK_MARKS + key, clean.joinToString(" "))
-                .putString(BOOK_KNOWN + key, cleanKnown.joinToString(" "))
-                .putBoolean(BOOK_NUMBER + key, number)
-                .apply()
+            p.edit {
+                    putString(BOOK_MARKS + key, clean.joinToString(" "))
+                    .putString(BOOK_KNOWN + key, cleanKnown.joinToString(" "))
+                    .putBoolean(BOOK_NUMBER + key, number)
+                }
         } else {
-            p.edit()
-                .putString(KEY_MARKS, clean.joinToString(" "))
-                .putString(KEY_KNOWN, cleanKnown.joinToString(" "))
-                .putBoolean(KEY_NUMBER, number)
-                .apply()
+            p.edit {
+                    putString(KEY_MARKS, clean.joinToString(" "))
+                    .putString(KEY_KNOWN, cleanKnown.joinToString(" "))
+                    .putBoolean(KEY_NUMBER, number)
+                }
         }
         apply(c, book)
         Diag.log(
@@ -153,19 +154,19 @@ object ReplyMarks {
         val p = prefs(c)
         if (on) {
             val common = of(c, null)
-            p.edit()
-                .putBoolean(BOOK_REMEMBER + key, true)
-                .putString(BOOK_MARKS + key, common.list.joinToString(" "))
-                .putString(BOOK_KNOWN + key, common.known.joinToString(" "))
-                .putBoolean(BOOK_NUMBER + key, common.number)
-                .apply()
+            p.edit {
+                    putBoolean(BOOK_REMEMBER + key, true)
+                    .putString(BOOK_MARKS + key, common.list.joinToString(" "))
+                    .putString(BOOK_KNOWN + key, common.known.joinToString(" "))
+                    .putBoolean(BOOK_NUMBER + key, common.number)
+                }
         } else {
-            p.edit()
-                .remove(BOOK_REMEMBER + key)
-                .remove(BOOK_MARKS + key)
-                .remove(BOOK_KNOWN + key)
-                .remove(BOOK_NUMBER + key)
-                .apply()
+            p.edit {
+                    remove(BOOK_REMEMBER + key)
+                    .remove(BOOK_MARKS + key)
+                    .remove(BOOK_KNOWN + key)
+                    .remove(BOOK_NUMBER + key)
+                }
         }
         apply(c, book)
         Diag.log(

@@ -114,7 +114,7 @@ object LocalVoiceFinder {
 
     /** Локальный (не сетевой) голос языка [lang] у движка [t]; null — нет такого. */
     private fun localVoiceOf(t: TextToSpeech, lang: String?): String? {
-        val locale = lang?.let { Locale(it) }
+        val locale = lang?.let(Locale::forLanguageTag)
         if (locale != null) runCatching { t.setLanguage(locale) }
         val voices = runCatching { t.voices }.getOrNull().orEmpty()
         val local = voices.filter { v ->

@@ -2,6 +2,7 @@ package com.cuber.bookvoice
 
 import android.content.Context
 import java.text.Normalizer
+import androidx.core.content.edit
 
 /**
  * Язык книги — по буквам, которых нет у соседей (29.10.2026, просьба Сержа:
@@ -209,8 +210,8 @@ object BookLang {
 
     /** Запомнить, что про эту книгу спросили (или человек велел не спрашивать). */
     fun remember(c: Context, uri: String, lang: String?, silent: Boolean = false) {
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(key(uri), if (silent) SILENT else (lang ?: SILENT))
-            .apply()
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putString(key(uri), if (silent) SILENT else (lang ?: SILENT))
+        }
     }
 }

@@ -2,6 +2,7 @@ package com.cuber.bookvoice
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 
 /**
  * Каким способом читать — РУЧНОЙ выбор человека на пару «движок + голос»
@@ -54,7 +55,7 @@ object ReadWay {
         prefs(c).getInt(key(engine, voice), DEFAULT).coerceIn(AUTO, DIRECT)
 
     fun set(c: Context, engine: String?, voice: String?, value: Int) {
-        prefs(c).edit().putInt(key(engine, voice), value.coerceIn(AUTO, DIRECT)).apply()
+        prefs(c).edit { putInt(key(engine, voice), value.coerceIn(AUTO, DIRECT)) }
         Diag.log(
             c, "tts",
             "способ чтения выбран вручную: ${label(value)} — движок ${engine ?: "системный"}, " +

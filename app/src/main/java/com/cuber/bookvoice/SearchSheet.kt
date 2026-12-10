@@ -190,7 +190,7 @@ class SearchSheet(
         lv.visibility = if (has) View.VISIBLE else View.GONE
         emptyHint?.visibility = if (has) View.GONE else View.VISIBLE
         if (has && q.isEmpty()) {
-            lv.announceForAccessibility(
+            lv.showStatus(
                 c.getString(R.string.search_sheet_history_count, hist.size)
             )
         }
@@ -200,7 +200,7 @@ class SearchSheet(
         val q = field?.text?.toString()?.trim().orEmpty()
         if (q.isEmpty()) {
             // Молчать нельзя: человек нажал «Искать» с пустым полем.
-            field?.announceForAccessibility(act.getString(R.string.search_sheet_empty))
+            field?.showStatus(act.getString(R.string.search_sheet_empty))
             rebuild()
             return
         }
@@ -223,7 +223,7 @@ class SearchSheet(
     private fun clearHistory() {
         SearchHistory.clear(act, scope)
         rebuild()
-        field?.announceForAccessibility(act.getString(R.string.search_history_cleared))
+        field?.showStatus(act.getString(R.string.search_history_cleared))
     }
 
     private fun hideKeyboard() {

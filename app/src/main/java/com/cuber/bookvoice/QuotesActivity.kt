@@ -14,9 +14,11 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.content.res.AppCompatResources
 import com.cuber.bookvoice.databinding.ActivityQuotesBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.Locale
+import androidx.core.net.toUri
 
 /**
  * Раздел «Цитаты» (#104). Вход — «⋮ Ещё» в библиотеке. Каждая цитата — строка:
@@ -70,6 +72,7 @@ class QuotesActivity : AppCompatActivity() {
         // появлении окно объявляет свой window title (тот же фикс, что окнам 0.3.81).
         setTitle(getString(R.string.quotes_title))
         binding = ActivityQuotesBinding.inflate(layoutInflater)
+        binding.tvTitle.markAccessibilityHeading()
         setContentView(binding.root)
         // SDK 36: окно edge-to-edge — прижимаем корень к безопасной зоне, иначе
         // шапка «Цитат» уедет под статус-бар, низ — под навигационную полосу.
@@ -197,7 +200,7 @@ class QuotesActivity : AppCompatActivity() {
         val book = q.bookTitle.ifBlank { "?" }
         val preview = truncate(q.text, 200)
         val tv = TextView(this).apply {
-            text = "$book — «$preview»"
+            text = getString(R.string.quote_preview, book, preview)
             textSize = 16f
             setTextColor(Palette.INK)
             setLineSpacing(0f, 1.15f)
@@ -217,7 +220,7 @@ class QuotesActivity : AppCompatActivity() {
                               else R.string.quotes_row_not_selected),
                     truncate(q.text, 120)
                 )
-                tv.announceForAccessibility(tv.contentDescription)
+                tv.showStatus(tv.contentDescription)
                 updateExportButton()
             } else {
                 // msg1111/1114: короткое нажатие — открыть полный текст цитаты.
@@ -380,7 +383,7 @@ class QuotesActivity : AppCompatActivity() {
     }
 
     private fun fileExists(u: String): Boolean {
-        val uri = runCatching { Uri.parse(u) }.getOrNull() ?: return false
+        val uri = runCatching { u.toUri() }.getOrNull() ?: return false
         return try {
             if (uri.scheme == "file") {
                 uri.path?.let { java.io.File(it).exists() } ?: false
@@ -511,20 +514,29 @@ class QuotesActivity : AppCompatActivity() {
     }
 
     /** Android 10+: файл в Downloads/BookVoice через MediaStore, без диалога. */
-    private fun writeToDownloads(fileName: String, text: String): Boolean = runCatching {
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/BookVoice")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val resolver = contentResolver
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
-        resolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-        resolver.update(uri, done, null, null)
-        true
-    }.getOrElse { false }
+    private fun writeToDownloads(fileName: String, text: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        return runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/BookVoice")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+            var saved = false
+            try {
+                val stream = resolver.openOutputStream(uri) ?: return false
+                stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                saved = resolver.update(uri, done, null, null) > 0
+                saved
+            } finally {
+                if (!saved) runCatching { resolver.delete(uri, null, null) }
+            }
+        }.getOrDefault(false)
+    }
 
     // ---------------- Служебное ----------------
 
@@ -536,7 +548,7 @@ class QuotesActivity : AppCompatActivity() {
     private fun selectableItemBackground(): android.graphics.drawable.Drawable? {
         val out = TypedValue()
         return if (theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)) {
-            getDrawable(out.resourceId)
+            AppCompatResources.getDrawable(this, out.resourceId)
         } else null
     }
 

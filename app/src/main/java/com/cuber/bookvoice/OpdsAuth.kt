@@ -3,6 +3,7 @@ package com.cuber.bookvoice
 import android.content.Context
 import android.util.Base64
 import org.json.JSONObject
+import androidx.core.content.edit
 
 /**
  * Вход в сетевую библиотеку (#20, msg4240).
@@ -75,8 +76,8 @@ object OpdsAuth {
             val old = oldPrefs(c)
             raw = old.getString(KEY_MAP, null)
             if (!raw.isNullOrBlank()) {
-                old.edit().remove(KEY_MAP).apply()
-                p.edit().putString(KEY_MAP, raw).apply()
+                old.edit { remove(KEY_MAP) }
+                p.edit { putString(KEY_MAP, raw) }
             }
         }
         if (!raw.isNullOrBlank()) {
@@ -99,7 +100,7 @@ object OpdsAuth {
             if (!out.containsKey(oldHost)) {
                 out[oldHost] = Entry(oldLogin, op.getString(KEY_PASS, "").orEmpty())
             }
-            op.edit().remove(KEY_HOST).remove(KEY_LOGIN).remove(KEY_PASS).apply()
+            op.edit { remove(KEY_HOST).remove(KEY_LOGIN).remove(KEY_PASS) }
             saveMap(c, out)
             Diag.log(c, "opds", "вход для $oldHost: перенёс в общий список библиотек")
         }
@@ -111,7 +112,7 @@ object OpdsAuth {
         m.forEach { (host, e) ->
             o.put(host, JSONObject().put("login", e.login).put("pass", e.pass))
         }
-        prefs(c).edit().putString(KEY_MAP, o.toString()).apply()
+        prefs(c).edit { putString(KEY_MAP, o.toString()) }
     }
 
     /** Вход сохранён именно для этого адреса? */
@@ -147,7 +148,7 @@ object OpdsAuth {
         val host = OpdsPrefs.hostOf(url).lowercase()
         if (host.isBlank()) return
         val all = asked(c) + host
-        prefs(c).edit().putString(KEY_ASKED, all.joinToString(",")).apply()
+        prefs(c).edit { putString(KEY_ASKED, all.joinToString(",")) }
     }
 
     fun askedBefore(c: Context, url: String): Boolean =
@@ -162,8 +163,8 @@ object OpdsAuth {
             val op = oldPrefs(c)
             v = op.getString(KEY_ASKED, null)
             if (!v.isNullOrBlank()) {
-                p.edit().putString(KEY_ASKED, v).apply()
-                op.edit().remove(KEY_ASKED).apply()
+                p.edit { putString(KEY_ASKED, v) }
+                op.edit { remove(KEY_ASKED) }
             }
         }
         return v.orEmpty().split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()

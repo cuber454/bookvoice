@@ -1,5 +1,6 @@
 package com.cuber.bookvoice
 
+import android.app.Application
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -33,14 +34,11 @@ import kotlin.math.sqrt
  * честно скажет словами, что на этом телефоне жест не поддерживается, вместо
  * немой строки.
  */
-internal class SleepSense(ctx: Context) : SensorEventListener {
+internal class SleepSense(private val appCtx: Application) : SensorEventListener {
 
     enum class Gesture { SHAKE, FLIP }
 
-    /** Контекст приложения: слушатель может пережить окно (окно ожидания идёт и
-     *  при погашенном экране), держать Activity нельзя. */
-    private val appCtx = ctx.applicationContext
-    private val manager = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val manager = appCtx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val sensor: Sensor? = manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
     /** Кого звать, когда жест пойман. Вызывается один раз — до [start]. */

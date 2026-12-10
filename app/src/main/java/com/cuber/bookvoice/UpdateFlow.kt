@@ -6,6 +6,7 @@ import android.os.Looper
 import android.widget.Toast
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlin.concurrent.thread
+import androidx.core.content.edit
 
 /**
  * UI автообновления (#35). Логика сети и файлов — в [Updater]; здесь — общие
@@ -108,7 +109,7 @@ object UpdateFlow {
             if (prefs(act).getString(KEY_LAST_DAY, null) == today()) return@thread
             val release = Updater.latestRelease() ?: return@thread
             // GitHub ответил — запомнили день; если сети не было, сегодня ещё попробуем.
-            prefs(act).edit().putString(KEY_LAST_DAY, today()).apply()
+            prefs(act).edit { putString(KEY_LAST_DAY, today()) }
             val cur = Updater.currentVersion(act)
             if (!Updater.isNewer(release.version, cur)) return@thread
             if (prefs(act).getString(KEY_OFFERED, null) == release.version) return@thread
@@ -134,7 +135,7 @@ object UpdateFlow {
             .setNegativeButton(str(act, R.string.update_later)) { _, _ ->
                 // «Позже»: эту версию больше не навязываем — ни в этом запуске,
                 // ни в следующих, пока не выйдет ещё новее.
-                prefs(act).edit().putString(KEY_OFFERED, release.version).apply()
+                prefs(act).edit { putString(KEY_OFFERED, release.version) }
             }
             .show()
     }

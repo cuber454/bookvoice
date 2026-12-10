@@ -1,10 +1,11 @@
 package com.cuber.bookvoice
 
+import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.Build
+import androidx.core.content.ContextCompat
 
 /**
  * Останавливать чтение, когда зажигается экран (задача #85, msg5895/5899).
@@ -44,7 +45,7 @@ object ScreenOnPause {
     @Volatile
     private var reading = false
 
-    private var ctx: Context? = null
+    private var ctx: Application? = null
 
     /** Стоит ли приёмник сейчас. */
     private var registered = false
@@ -73,15 +74,15 @@ object ScreenOnPause {
     }
 
     /** Чтение началось. */
-    fun start(c: Context) {
-        ctx = c.applicationContext
+    fun start(c: Application) {
+        ctx = c
         reading = true
         apply()
     }
 
     /** Чтение встало — пауза, конец книги, закрытие читалки. */
-    fun stop(c: Context) {
-        ctx = c.applicationContext
+    fun stop(c: Application) {
+        ctx = c
         reading = false
         apply()
     }
@@ -107,12 +108,7 @@ object ScreenOnPause {
             addAction(Intent.ACTION_USER_PRESENT)
         }
         runCatching {
-            if (Build.VERSION.SDK_INT >= 33) {
-                c.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                c.registerReceiver(receiver, filter)
-            }
+            ContextCompat.registerReceiver(c, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             registered = true
         }
     }

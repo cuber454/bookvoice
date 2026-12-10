@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
 
 /**
  * Вибрация-подтверждение действий (msg1254). Тактильный дубль речевого тоста:
@@ -29,6 +30,31 @@ object Vibra {
     /** «Не получилось»: ошибка. Двойной толчок — не спутать с «готово». */
     fun error(ctx: Context) = pulse(ctx, longArrayOf(0, 120, 90, 120))
 
+    /** Короткое подтверждение выбора в каталоге. */
+    internal fun selection(ctx: Context, durationMs: Long) {
+        val v = vibrator(ctx) ?: return
+        if (!v.hasVibrator()) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                vibrateOnAndroid7(v, longArrayOf(0, durationMs))
+            }
+        }
+    }
+
+    private fun vibrator(ctx: Context): Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
+    } else {
+        ctx.getSystemService(Vibrator::class.java)
+    }
+
+    /** Android 7 поддерживает шаблоны через Vibrator, VibrationEffect появился в Android 8. */
+    @Suppress("DEPRECATION")
+    private fun vibrateOnAndroid7(vibrator: Vibrator, pattern: LongArray) {
+        vibrator.vibrate(pattern, -1)
+    }
+
     /** НИЗ ШКАЛЫ (08.10.2026; с 12.10.2026 служит только ползункам — толчок у
      *  края списка снесён). Значение на пределе, дальше некуда — отвечаем одним
      *  коротким толчком. Чувствуется как «готово» ([confirm]) и означает то же
@@ -42,7 +68,7 @@ object Vibra {
      *  Наш самодельный шаблон остался только запасным путём для Android 9 и
      *  старше, где предопределённых эффектов ещё нет. */
     fun edgeBottom(ctx: Context) =
-        haptic(ctx, "низ шкалы", VibrationEffect.EFFECT_TICK, longArrayOf(0, 90))
+        haptic(ctx, "низ шкалы", doubleClick = false, longArrayOf(0, 90))
 
     /** ВЕРХ ШКАЛЫ. Значение на другом пределе — двойной толчок: на ощупь
      *  отличается от низа без вслушивания (как [error] от [confirm]).
@@ -50,26 +76,27 @@ object Vibra {
      *  09.10.2026: системный `EFFECT_DOUBLE_CLICK` — стандартный двойной отклик,
      *  тоже подобранный под телефон. */
     fun edgeTop(ctx: Context) =
-        haptic(ctx, "верх шкалы", VibrationEffect.EFFECT_DOUBLE_CLICK, longArrayOf(0, 60, 70, 60))
+        haptic(ctx, "верх шкалы", doubleClick = true, longArrayOf(0, 60, 70, 60))
 
-    /** Играем СТАНДАРТНЫЙ эффект системы, если он есть ([effectId]), иначе — свой
+    /** Играем СТАНДАРТНЫЙ эффект системы (одинарный или двойной), иначе — свой
      *  шаблон ([pattern]) на Android 9 и старше.
      *
      *  Что это даёт: эффект играет сама система по своим таблицам для этого
      *  телефона, и нам не надо угадывать длину и силу вспышки. Канал остаётся
      *  наш, «специальные возможности» (см. [pulse]): толчок у края — подсказка
      *  незрячему, а не отклик на палец. */
-    private fun haptic(ctx: Context, what: String, effectId: Int, pattern: LongArray) {
+    private fun haptic(ctx: Context, what: String, doubleClick: Boolean, pattern: LongArray) {
         if (!enabled(ctx)) {
             Diag.log(ctx, "vibra", "толчок ($what) пропущен: «Вибрация действий» выключена")
             return
         }
-        val v = ctx.getSystemService(Vibrator::class.java)
+        val v = vibrator(ctx)
         if (v == null || !v.hasVibrator()) {
             Diag.log(ctx, "vibra", "толчок ($what) пропущен: системе нечем вибрировать")
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val effectId = if (doubleClick) VibrationEffect.EFFECT_DOUBLE_CLICK else VibrationEffect.EFFECT_TICK
             val effect = runCatching { VibrationEffect.createPredefined(effectId) }.getOrNull()
             if (effect != null) {
                 Diag.log(ctx, "vibra", "толчок ($what): системный эффект $effectId")
@@ -90,6 +117,7 @@ object Vibra {
      *
      *  Почему канал: у ColorOS у канала касаний своя сила и свой выключатель, и
      *  толчок без свойств пропадает там молча. */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
     private fun vibrate(v: Vibrator, effect: VibrationEffect) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ACCESSIBILITY)
@@ -110,7 +138,7 @@ object Vibra {
             2 -> 255
             else -> 170
         }
-        val v = ctx.getSystemService(Vibrator::class.java) ?: return
+        val v = vibrator(ctx) ?: return
         if (!v.hasVibrator()) return
         val pattern = longArrayOf(0, 150, 130, 150)
         try {
@@ -119,8 +147,7 @@ object Vibra {
                     VibrationEffect.createWaveform(pattern, intArrayOf(0, amp, 0, amp), -1)
                 )
             } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(pattern, -1)
+                vibrateOnAndroid7(v, pattern)
             }
         } catch (_: Exception) {
         }
@@ -135,7 +162,7 @@ object Vibra {
             Diag.log(ctx, "vibra", "толчок пропущен: «Вибрация действий» выключена")
             return
         }
-        val v = ctx.getSystemService(Vibrator::class.java)
+        val v = vibrator(ctx)
         if (v == null || !v.hasVibrator()) {
             Diag.log(ctx, "vibra", "толчок пропущен: системе нечем вибрировать")
             return
@@ -146,8 +173,7 @@ object Vibra {
                 // Канал «специальные возможности» — внутри [vibrate].
                 vibrate(v, VibrationEffect.createWaveform(pattern, -1))
             } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(pattern, -1)
+                vibrateOnAndroid7(v, pattern)
             }
         } catch (e: Exception) {
             Diag.log(ctx, "vibra", "толчок не вышел: ${e.message}")

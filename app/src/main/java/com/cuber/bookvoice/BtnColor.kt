@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 
 /**
  * Цвет нижнего ряда кнопок на экране книги (30.10.2026, просьба Сержа).
@@ -47,7 +48,7 @@ object BtnColor {
     }
 
     fun set(ctx: Context, value: String) {
-        prefs(ctx).edit().putString(KEY, value).apply()
+        prefs(ctx).edit { putString(KEY, value) }
     }
 
     /** Цвет заливки; 0 — оставить как в теме. */

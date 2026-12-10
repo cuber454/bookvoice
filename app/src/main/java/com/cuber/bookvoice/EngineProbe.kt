@@ -97,9 +97,8 @@ class EngineProbe(private val ctx: Context, private val pkg: String?) {
                 main.post { onStepDone(utteranceId) }
             }
 
-            override fun onError(utteranceId: String?) {
-                main.post { onStepError(utteranceId, 0) }
-            }
+            @Deprecated("Обязательный callback Android для синтезаторов без кода ошибки")
+            override fun onError(utteranceId: String?) = onError(utteranceId, 0)
 
             override fun onError(utteranceId: String?, errorCode: Int) {
                 main.post { onStepError(utteranceId, errorCode) }

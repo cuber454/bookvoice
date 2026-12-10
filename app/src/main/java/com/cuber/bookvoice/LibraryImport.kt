@@ -38,7 +38,7 @@ object LibraryImport {
             val p = uri.path ?: return false
             val own = File(context.filesDir, "books").absolutePath
             if (p.startsWith(own + File.separator)) return true
-            val dir = booksTree?.let { AllFiles.resolveDir(it) } ?: return false
+            val dir = booksTree?.let { AllFiles.resolveDir(context, it) } ?: return false
             return p.startsWith(dir.absolutePath + File.separator)
         }
         val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return false
@@ -102,7 +102,7 @@ object LibraryImport {
 
         // 2) Реальный путь: папки сторонних проводников умеют только его.
         if (!AllFiles.granted(context)) throw NeedAccess()
-        val dir = AllFiles.resolveDir(booksTree) ?: throw NeedAccess()
+        val dir = AllFiles.resolveDir(context, booksTree) ?: throw NeedAccess()
         if (!dir.isDirectory) dir.mkdirs()
         val file = uniqueFile(dir, base, ext)
         context.contentResolver.openInputStream(uri)?.use { input ->

@@ -9,9 +9,35 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
+import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.snackbar.Snackbar
+
+/** Заголовок как отдельная остановка диктора, в том числе до Android 9. */
+internal fun View.markAccessibilityHeading() {
+    ViewCompat.setAccessibilityHeading(this, true)
+    ViewCompat.setScreenReaderFocusable(this, true)
+}
+
+/** Короткое сообщение для служб доступности через живую область Material. */
+internal fun View.showStatus(message: CharSequence) {
+    val accessibility = context.getSystemService(AccessibilityManager::class.java)
+    if (accessibility?.isEnabled != true || message.isBlank() || !isAttachedToWindow) return
+    post {
+        if (!isAttachedToWindow || !rootView.isShown) return@post
+        val snackbar = try {
+            Snackbar.make(this, message, Snackbar.LENGTH_LONG)
+        } catch (_: IllegalArgumentException) {
+            // Например, в отдельном всплывающем окне без контейнера для Snackbar.
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            return@post
+        }
+        snackbar.setTextMaxLines(5).show()
+    }
+}
 
 /**
  * Мелкие операции с экранным диктором (msg6175).
@@ -91,19 +117,26 @@ object A11y {
                 child: View,
                 event: AccessibilityEvent,
             ): Boolean {
-                val extra = state?.let { runCatching { it() }.getOrNull().orEmpty() }.orEmpty()
-                when (event.eventType) {
-                    AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED -> Diag.log(
+                val type = event.eventType
+                if (type != AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED &&
+                    type != AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED &&
+                    type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                ) {
+                    return super.onRequestSendAccessibilityEvent(host, child, event)
+                }
+                val extra = state?.let { runCatching(it).getOrNull() }.orEmpty()
+                when {
+                    type == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED -> Diag.log(
                         root.context, "focus",
                         "$where: диктор встал на ${who(event)}" +
                             if (extra.isEmpty()) "" else " [$extra]"
                     )
-                    AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED -> Diag.log(
+                    type == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED -> Diag.log(
                         root.context, "focus",
                         "$where: диктор ушёл с ${who(event)}" +
                             if (extra.isEmpty()) "" else " [$extra]"
                     )
-                    AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                    else -> {
                         val now = SystemClock.uptimeMillis()
                         if (now - lastContentAt >= CONTENT_LOG_GAP_MS) {
                             lastContentAt = now

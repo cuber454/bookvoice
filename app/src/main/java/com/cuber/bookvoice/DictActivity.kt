@@ -68,6 +68,7 @@ class DictActivity : RowsActivity() {
     override fun buildSection(intent: Intent?) {
         setTitle(getString(R.string.dict_title))
         binding = ActivitySettingsBinding.inflate(layoutInflater)
+        binding.tvTitle.markAccessibilityHeading()
         container.addView(
             binding.root,
             ViewGroup.LayoutParams(
@@ -88,7 +89,7 @@ class DictActivity : RowsActivity() {
             pendingFind = null
             focusRule(find, pendingRepl, pendingBook)
         }
-        if (arrival) binding.tvTitle.announceForAccessibility(getString(R.string.dict_title))
+        if (arrival) binding.tvTitle.showStatus(getString(R.string.dict_title))
     }
 
     /** «Назад» внутри части возвращает в корень окна, а не закрывает его. */
@@ -348,7 +349,7 @@ class DictActivity : RowsActivity() {
     ) {
         val box = SwitchCompat(this).apply {
             val name = prefix?.let { "$it: " } ?: ""
-            text = "${index + 1}. $name${ruleText(r, bookRule)}"
+            text = getString(R.string.dictionary_numbered_rule, index + 1, name, ruleText(r, bookRule))
             textSize = 17f
             isChecked = !r.off
             isFocusable = true
@@ -498,7 +499,7 @@ class DictActivity : RowsActivity() {
     private fun openGroup(g: String) {
         group = g
         buildRows()
-        binding.tvTitle.announceForAccessibility(binding.tvTitle.text)
+        binding.tvTitle.showStatus(binding.tvTitle.text)
     }
 
     private fun openEditor(index: Int, engine: String, book: Boolean = false) {

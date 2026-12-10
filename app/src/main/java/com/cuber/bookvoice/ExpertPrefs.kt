@@ -1,6 +1,7 @@
 package com.cuber.bookvoice
 
 import android.content.Context
+import androidx.core.content.edit
 
 /** Экспериментальные настройки: скрытый раздел для владельца и интересующихся
  *  (06.10.2026).
@@ -84,14 +85,14 @@ object ExpertPrefs {
     fun isOn(c: Context): Boolean = prefs(c).getBoolean(KEY_ON, false)
 
     fun setOn(c: Context, on: Boolean) {
-        prefs(c).edit().putBoolean(KEY_ON, on).apply()
+        prefs(c).edit { putBoolean(KEY_ON, on) }
     }
 
     fun prefetch(c: Context): Int =
         prefs(c).getInt(KEY_PREFETCH, DEFAULT_PREFETCH).coerceIn(MIN_PREFETCH, MAX_PREFETCH)
 
     fun setPrefetch(c: Context, value: Int) {
-        prefs(c).edit().putInt(KEY_PREFETCH, value.coerceIn(MIN_PREFETCH, MAX_PREFETCH)).apply()
+        prefs(c).edit { putInt(KEY_PREFETCH, value.coerceIn(MIN_PREFETCH, MAX_PREFETCH)) }
     }
 
     /** Следующее значение ручки по кругу — для строки-переключателя. */
@@ -125,7 +126,7 @@ object ExpertPrefs {
         prefs(c).getInt(KEY_ONE_PHRASE, ONE_AUTO).coerceIn(ONE_AUTO, ONE_NEVER)
 
     fun setOnePhrase(c: Context, value: Int) {
-        prefs(c).edit().putInt(KEY_ONE_PHRASE, value.coerceIn(ONE_AUTO, ONE_NEVER)).apply()
+        prefs(c).edit { putInt(KEY_ONE_PHRASE, value.coerceIn(ONE_AUTO, ONE_NEVER)) }
     }
 
 
@@ -163,11 +164,11 @@ object ExpertPrefs {
      *  вручную — быстрее). */
     fun clearMarks(c: Context) {
         val p = prefs(c)
-        val e = p.edit().remove(KEY_SLOW_SYNTH).remove(KEY_DIRECT_SYNTH)
-        // Пометки о долгой подготовке первой фразы лежат отдельными ключами (в
-        // них число, а не набор), поэтому чистим по началу имени.
-        p.all.keys.filter { it.startsWith(FIRST_PREP_PREFIX) }.forEach { e.remove(it) }
-        e.apply()
+        p.edit { remove(KEY_SLOW_SYNTH).remove(KEY_DIRECT_SYNTH)
+            // Пометки о долгой подготовке первой фразы лежат отдельными ключами (в
+            // них число, а не набор), поэтому чистим по началу имени.
+            p.all.keys.filter { it.startsWith(FIRST_PREP_PREFIX) }.forEach { remove(it) }
+        }
     }
 
     // ——— Сколько движок готовит ПЕРВУЮ фразу (07.10.2026) ———
@@ -199,9 +200,9 @@ object ExpertPrefs {
 
     fun setFirstPrepMs(c: Context, engine: String?, voice: String?, ms: Long) {
         runCatching {
-            prefs(c).edit()
-                .putLong(firstPrepKey(engine, voice), ms.coerceIn(0L, FIRST_PREP_MAX_MS))
-                .apply()
+            prefs(c).edit {
+                    putLong(firstPrepKey(engine, voice), ms.coerceIn(0L, FIRST_PREP_MAX_MS))
+                }
         }
     }
 

@@ -46,6 +46,7 @@ class SleepWindowActivity : RowsActivity() {
     override fun buildSection(intent: Intent?) {
         setTitle(getString(R.string.sleep_title))
         binding = ActivitySleepBinding.inflate(layoutInflater)
+        binding.tvTitle.markAccessibilityHeading()
         container.addView(
             binding.root,
             ViewGroup.LayoutParams(

@@ -6,6 +6,8 @@ import android.provider.DocumentsContract
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import androidx.core.content.edit
+import androidx.core.net.toUri
 
 /**
  * Резервная копия и восстановление (#100). Файл .bvbak — JSON из двух блоков,
@@ -42,7 +44,7 @@ object BackupStore {
         prefs(context).getLong(KEY_LAST, 0L)
 
     fun recordBackupTime(context: Context) {
-        prefs(context).edit().putLong(KEY_LAST, System.currentTimeMillis()).apply()
+        prefs(context).edit { putLong(KEY_LAST, System.currentTimeMillis()) }
     }
 
     // ——— Создание ———
@@ -163,24 +165,24 @@ object BackupStore {
         if (o.optString("kind") != "bvbak") return null
 
         if (includeSettings) {
-            val e = prefs(context).edit()
-            val arr = o.optJSONArray("settings") ?: JSONArray()
-            for (i in 0 until arr.length()) {
-                val en = arr.getJSONObject(i)
-                val k = en.getString("k")
-                // 29.11.2026: чужие учётные данные из копии НЕ берём. Старые
-                // копии (до этой правки) их ещё содержат, и молча вписать их
-                // человеку в настройки — значит подсунуть ему чужой вход.
-                if (k.startsWith("bookmarks_") || secretKey(k)) continue
-                when (en.optString("type")) {
-                    "string" -> e.putString(k, en.optString("v"))
-                    "int" -> e.putInt(k, en.optInt("v"))
-                    "long" -> e.putLong(k, en.optLong("v"))
-                    "float" -> e.putFloat(k, en.optDouble("v").toFloat())
-                    "bool" -> e.putBoolean(k, en.optBoolean("v"))
+            prefs(context).edit {
+                val arr = o.optJSONArray("settings") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val en = arr.getJSONObject(i)
+                    val k = en.getString("k")
+                    // 29.11.2026: чужие учётные данные из копии НЕ берём. Старые
+                    // копии (до этой правки) их ещё содержат, и молча вписать их
+                    // человеку в настройки — значит подсунуть ему чужой вход.
+                    if (k.startsWith("bookmarks_") || secretKey(k)) continue
+                    when (en.optString("type")) {
+                        "string" -> putString(k, en.optString("v"))
+                        "int" -> putInt(k, en.optInt("v"))
+                        "long" -> putLong(k, en.optLong("v"))
+                        "float" -> putFloat(k, en.optDouble("v").toFloat())
+                        "bool" -> putBoolean(k, en.optBoolean("v"))
+                    }
                 }
             }
-            e.apply()
         }
 
         var added = 0
@@ -231,31 +233,31 @@ object BackupStore {
             // Закладки: переносим на реальные uri и сливаем по месту (ch/s).
             val bmBlock = o.optJSONObject("bookmarks")
             if (bmBlock != null) {
-                val e = prefs(context).edit()
-                bmBlock.keys().forEach { oldKey ->
-                    val srcArr = bmBlock.optJSONArray(oldKey) ?: return@forEach
-                    val oldUri = oldKey.removePrefix("bookmarks_")
-                    val newUri = uriMap[oldUri] ?: oldUri
-                    val newKey = "bookmarks_$newUri"
-                    val dst = runCatching {
-                        val raw = prefs(context).getString(newKey, null)
-                        if (raw.isNullOrEmpty() || raw == "[]") null
-                        else JSONArray(raw)
-                    }.getOrNull() ?: JSONArray()
-                    for (i in 0 until srcArr.length()) {
-                        val bo = srcArr.getJSONObject(i)
-                        val ch = bo.optInt("ch")
-                        val s = bo.optInt("s")
-                        var dup = false
-                        for (j in 0 until dst.length()) {
-                            val d = dst.getJSONObject(j)
-                            if (d.optInt("ch") == ch && d.optInt("s") == s) { dup = true; break }
+                prefs(context).edit {
+                    bmBlock.keys().forEach { oldKey ->
+                        val srcArr = bmBlock.optJSONArray(oldKey) ?: return@forEach
+                        val oldUri = oldKey.removePrefix("bookmarks_")
+                        val newUri = uriMap[oldUri] ?: oldUri
+                        val newKey = "bookmarks_$newUri"
+                        val dst = runCatching {
+                            val raw = prefs(context).getString(newKey, null)
+                            if (raw.isNullOrEmpty() || raw == "[]") null
+                            else JSONArray(raw)
+                        }.getOrNull() ?: JSONArray()
+                        for (i in 0 until srcArr.length()) {
+                            val bo = srcArr.getJSONObject(i)
+                            val ch = bo.optInt("ch")
+                            val s = bo.optInt("s")
+                            var dup = false
+                            for (j in 0 until dst.length()) {
+                                val d = dst.getJSONObject(j)
+                                if (d.optInt("ch") == ch && d.optInt("s") == s) { dup = true; break }
+                            }
+                            if (!dup) dst.put(bo)
                         }
-                        if (!dup) dst.put(bo)
+                        putString(newKey, dst.toString())
                     }
-                    e.putString(newKey, dst.toString())
                 }
-                e.apply()
             }
 
             // Цитаты: объединение по id + перенос uri сопоставленных книг.
@@ -280,7 +282,7 @@ object BackupStore {
     // ——— Папка для копий (SAF-tree), автобэкап ———
 
     fun dirUri(context: Context): Uri? =
-        prefs(context).getString(KEY_DIR, null)?.let { Uri.parse(it) }
+        prefs(context).getString(KEY_DIR, null)?.let { it.toUri() }
 
     private fun createInFolder(context: Context, tree: Uri, name: String): Uri? {
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))

@@ -1,9 +1,11 @@
 package com.cuber.bookvoice
 
+import android.app.Application
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import androidx.core.content.edit
 
 /**
  * Не давать телефону заснуть, пока идёт чтение (msg4211/4212, задача #19).
@@ -31,7 +33,7 @@ object KeepAwake {
 
     /** Контекст приложения — нужен, чтобы записать в лог и отпускание блокировки
      *  (в release контекста из аргументов уже нет). */
-    private var appCtx: Context? = null
+    private var appCtx: Application? = null
 
     // ---------------- «Сердечный ритм» (msg4709) ----------------
 
@@ -43,11 +45,15 @@ object KeepAwake {
      *  «программа сломалась». Планировщик — на главном цикле: спит процесс,
      *  спят и отметки, а нам именно это и надо увидеть. */
     private const val BEAT_MS = 60_000L
+    private const val WAKE_LOCK_TIMEOUT_MS = 3 * BEAT_MS
     private val main = Handler(Looper.getMainLooper())
     private var beats = 0
     private val beat = object : Runnable {
         override fun run() {
             val c = appCtx ?: return
+            val activeLock = lock ?: return
+            runCatching { activeLock.acquire(WAKE_LOCK_TIMEOUT_MS) }
+                .onFailure { Diag.log(c, "power", "не удалось продлить блокировку: ${it.message}") }
             beats++
             Diag.log(c, "power", "бьюсь: чтение идёт $beats мин")
             main.postDelayed(this, BEAT_MS)
@@ -56,7 +62,7 @@ object KeepAwake {
 
     /** Взять блокировку — зовётся на каждом старте чтения. Повторные вызовы
      *  безвредны: держим одну и ту же блокировку. */
-    fun acquire(c: Context) {
+    fun acquire(c: Application) {
         // msg5895 (#85): сторож разблокировки встаёт ровно на время чтения —
         // тот же интервал, что и у блокировки (как тихий поток ниже).
         ScreenOnPause.start(c)
@@ -69,7 +75,7 @@ object KeepAwake {
         lock?.let { if (it.isHeld) return }
         // Новое чтение — снова одна строка о тихом потоке (см. noteDirectNeedsSilence).
         notedDirect = false
-        appCtx = c.applicationContext
+        appCtx = c
         val pm = c.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         val l = lock ?: runCatching {
             // setReferenceCounted(false): считаем блокировку одной на приложение,
@@ -78,7 +84,7 @@ object KeepAwake {
         }.getOrNull() ?: return
         lock = l
         runCatching {
-            l.acquire()
+            l.acquire(WAKE_LOCK_TIMEOUT_MS)
             // Засечка в diag.log: по ней видно, что блокировка взята, — иначе в
             // следующем логе не отличить «не держали» от «держали, но не помогло».
             Diag.log(c, "power", "держу процессор (чтение идёт)")
@@ -97,6 +103,7 @@ object KeepAwake {
 
     /** Отпустить — пауза, конец книги, закрытие читалки. */
     fun release() {
+        main.removeCallbacks(beat)
         // #85: чтение встало — сторож разблокировки тоже (даже если блокировку
         // процессора уже отпустили раньше: чтение и есть его условие).
         appCtx?.let { ScreenOnPause.stop(it) }
@@ -117,8 +124,6 @@ object KeepAwake {
                 l.release()
                 Diag.log(c, "power", "отпустил процессор (чтение встало)")
             }
-            // Отметки — только пока чтение идёт: в паузе журналу молчать.
-            main.removeCallbacks(beat)
         }
         // 26.10.2026: чтение встало — поток больше не держим ради медиа-клавиш.
         SilentKeepAlive.forgetVoiceHold()
@@ -187,8 +192,9 @@ object KeepAwake {
 
     private fun setAlive(c: Context, on: Boolean) {
         runCatching {
-            c.getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
-                .putBoolean(KEY_READING_ALIVE, on).apply()
+            c.getSharedPreferences("reader", Context.MODE_PRIVATE).edit {
+                putBoolean(KEY_READING_ALIVE, on)
+            }
         }
     }
 

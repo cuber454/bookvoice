@@ -13,6 +13,7 @@ import androidx.appcompat.widget.SwitchCompat
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.ViewCompat
+import androidx.core.content.edit
 
 /**
  * Окно со строками-настройками (msg4993) — общий каркас для окон, которые
@@ -122,7 +123,7 @@ abstract class RowsActivity : SectionActivity() {
             setPadding(dp(12), dp(6), dp(12), dp(6))
             if (tag != null) this.tag = tag
             setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(key, checked).apply()
+                prefs.edit { putBoolean(key, checked) }
                 if (hintOf != null) text = withHint(title, hintOf.invoke(checked))
                 onChange(checked)
             }
@@ -161,7 +162,7 @@ abstract class RowsActivity : SectionActivity() {
      *  скорость и позиция в читалке ([View.announceForAccessibility]). */
     protected fun updateRow(row: TextView, title: String, hint: String?) {
         row.text = withHint(title, hint)
-        row.announceForAccessibility(title)
+        row.showStatus(title)
     }
 
     /** Строка с подсказкой второй строкой: название обычным, пояснение — мельче и

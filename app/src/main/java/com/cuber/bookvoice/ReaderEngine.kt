@@ -1,5 +1,6 @@
 package com.cuber.bookvoice
 
+import android.app.Application
 import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -12,10 +13,17 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.telephony.PhoneStateListener
+import android.telecom.TelecomManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioFocusRequestCompat
+import androidx.media3.common.audio.AudioManagerCompat
+import androidx.media3.common.util.UnstableApi
 
 /**
  * Движок чтения BookVoice (#38, шаг 1).
@@ -80,7 +88,7 @@ internal object ReaderEngine {
 
     // ---------------- Контекст и каналы ----------------
 
-    private lateinit var ctx: Context
+    private lateinit var ctx: Application
 
     /** Версия приложения строкой — её пишем в журнал при каждом старте чтения.
      *  В шапке журнала [Diag.header] версия есть, но она одна на запуск и при
@@ -294,7 +302,7 @@ internal object ReaderEngine {
 
     private var haveAudioFocus = false
     private var focusRetried = false
-    private var audioFocusReq: android.media.AudioFocusRequest? = null
+    private var releaseAudioFocus: (() -> Unit)? = null
 
     /** Чтение было прервано тем, что заиграл ДРУГОЙ плеер (а не остановлено
      *  пользователем). Когда тот плеер замолчит и фокус вернётся к нам —
@@ -370,9 +378,9 @@ internal object ReaderEngine {
      *  (первое открытие или после [close]) — создаём и настраиваем. Окно
      *  регистрируется как [host], медиа-команды теперь идут движку. */
     @Synchronized
-    fun attach(activityContext: Context) {
+    fun attach(application: Application) {
         val wasFresh = player == null
-        ctx = activityContext.applicationContext
+        ctx = application
         if (wasFresh) initPlayer()
         MediaSessionService.listener = mediaCommands
         // msg4629: окно снова с нами — «выход» из карточки больше не в силе,
@@ -3168,30 +3176,24 @@ internal object ReaderEngine {
 
     // ---------------- Аудиофокус ----------------
 
+    @OptIn(UnstableApi::class)
     private fun requestAudioFocus() {
         if (haveAudioFocus) return
-        val r: Int
-        if (Build.VERSION.SDK_INT >= 26) {
-            val attrs = android.media.AudioAttributes.Builder()
-                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-            val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attrs)
-                .setOnAudioFocusChangeListener(audioFocusListener, main)
-                .setWillPauseWhenDucked(false)
-                .build()
-            audioFocusReq = req
-            r = audioManager.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            r = audioManager.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
-        }
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+            .build()
+        val req = AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener(audioFocusListener, main)
+            .setWillPauseWhenDucked(false)
+            .build()
+        val manager = audioManager
+        val r = AudioManagerCompat.requestAudioFocus(manager, req)
         haveAudioFocus = r == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (haveAudioFocus) {
+            releaseAudioFocus = { AudioManagerCompat.abandonAudioFocusRequest(manager, req) }
+        }
         Diag.log(
             ctx, "focus",
             "запрос фокуса → ${if (haveAudioFocus) "ДАНО" else "ОТКАЗАНО ($r)"}, SDK=" +
@@ -3213,13 +3215,9 @@ internal object ReaderEngine {
         Diag.log(ctx, "focus", "отдаю фокус")
         haveAudioFocus = false
         focusRetried = false
-        if (Build.VERSION.SDK_INT >= 26) {
-            audioFocusReq?.let { audioManager.abandonAudioFocusRequest(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusListener)
-        }
-        audioFocusReq = null
+        val release = releaseAudioFocus
+        releaseAudioFocus = null
+        release?.invoke()
     }
 
     // ---------------- Сохранение места ----------------
@@ -3247,10 +3245,10 @@ internal object ReaderEngine {
             ctx, "activity",
             "сохранено место: глава ${p.chapter}, предл. ${p.sentence} (${readPercentAt(p)}%)"
         )
-        prefs.edit()
-            .putInt(MainActivity.KEY_CHAPTER, p.chapter)
-            .putInt(MainActivity.KEY_SENTENCE, p.sentence)
-            .apply()
+        prefs.edit {
+                putInt(MainActivity.KEY_CHAPTER, p.chapter)
+                .putInt(MainActivity.KEY_SENTENCE, p.sentence)
+            }
         writePlaceToRecord(p)
     }
 
@@ -3348,10 +3346,10 @@ internal object ReaderEngine {
         if (book == null) return
         guardResetToStart()
         val p = guardedPlace()
-        prefs.edit()
-            .putInt(MainActivity.KEY_CHAPTER, p.chapter)
-            .putInt(MainActivity.KEY_SENTENCE, p.sentence)
-            .apply()
+        prefs.edit {
+                putInt(MainActivity.KEY_CHAPTER, p.chapter)
+                .putInt(MainActivity.KEY_SENTENCE, p.sentence)
+            }
     }
 
     /** msg1139: книга открылась с сохранённого места, а позиция без ручной
@@ -3392,7 +3390,7 @@ internal object ReaderEngine {
         ReplyMarks.apply(ctx, currentName)
         val now = System.currentTimeMillis()
         val existing = BookStore.byUri(ctx, u)
-        prefs.edit().putString(MainActivity.KEY_URI, u).apply()
+        prefs.edit { putString(MainActivity.KEY_URI, u) }
         // 24.10.2026: статус «дочитана» держится только на конце книги. Книгу,
         // которую открыли заново с начала, полка снова считает читаемой — иначе
         // она оставалась со 100% и уезжала в конец вкладки «Непрочитанные».
@@ -3597,24 +3595,28 @@ internal object ReaderEngine {
         ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
             PackageManager.PERMISSION_GRANTED
 
-    @Suppress("DEPRECATION")
-    private val callListener: Any =
+    private val callListener: Any? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // Android 12 и новее: PhoneStateListener объявлен устаревшим, слушаем
-            // через TelephonyCallback. Логика та же — состояние уходит в handleCallState.
             object : TelephonyCallback(), TelephonyCallback.CallStateListener {
                 override fun onCallStateChanged(state: Int) {
-                    main.post { handleCallState(state) }
+                    main.post { if (phoneListening) handleCallState(state) }
                 }
             }
-        } else {
-            // Android 11 и старше: только прежний способ.
-            object : PhoneStateListener() {
-                override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-                    main.post { handleCallState(state) }
-                }
+        } else null
+    }
+
+    private val legacyCallReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!phoneListening || intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
+            val state = when (intent.getStringExtra(TelephonyManager.EXTRA_STATE)) {
+                TelephonyManager.EXTRA_STATE_RINGING -> TelephonyManager.CALL_STATE_RINGING
+                TelephonyManager.EXTRA_STATE_OFFHOOK -> TelephonyManager.CALL_STATE_OFFHOOK
+                TelephonyManager.EXTRA_STATE_IDLE -> TelephonyManager.CALL_STATE_IDLE
+                else -> return
             }
+            handleCallState(state)
         }
+    }
 
     private fun handleCallState(state: Int) {
         when (state) {
@@ -3677,26 +3679,37 @@ internal object ReaderEngine {
         if (!afterCallContinue() || !hasPhonePerm()) return
         if (phoneListening) return
         val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
-        phoneListening = true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            tm.registerTelephonyCallback(
-                ContextCompat.getMainExecutor(ctx),
-                callListener as TelephonyCallback,
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            tm.listen(callListener as PhoneStateListener, PhoneStateListener.LISTEN_CALL_STATE)
+        phoneListening = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                tm.registerTelephonyCallback(ContextCompat.getMainExecutor(ctx), callListener as TelephonyCallback)
+            } else {
+                ContextCompat.registerReceiver(
+                    ctx, legacyCallReceiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED),
+                    ContextCompat.RECEIVER_EXPORTED,
+                )
+            }
+        }.onFailure { Diag.log(ctx, "call", "не удалось подписаться на состояние звонков: ${it.message}") }.isSuccess
+        if (phoneListening && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            try {
+                if (ctx.getSystemService(TelecomManager::class.java)?.isInCall == true) {
+                    handleCallState(TelephonyManager.CALL_STATE_OFFHOOK)
+                }
+            } catch (e: SecurityException) {
+                Diag.log(ctx, "call", "не удалось прочитать состояние звонка: ${e.message}")
+                unregisterPhoneListener()
+            }
         }
     }
 
     private fun unregisterPhoneListener() {
         if (!phoneListening) return
         val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            tm?.unregisterTelephonyCallback(callListener as TelephonyCallback)
-        } else {
-            @Suppress("DEPRECATION")
-            tm?.listen(callListener as PhoneStateListener, PhoneStateListener.LISTEN_NONE)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                tm?.unregisterTelephonyCallback(callListener as TelephonyCallback)
+            } else {
+                ctx.unregisterReceiver(legacyCallReceiver)
+            }
         }
         phoneListening = false
         inCall = false
@@ -3707,12 +3720,7 @@ internal object ReaderEngine {
         if (noisyRegistered || !prefs.getBoolean(MainActivity.KEY_PAUSE_HEADSET, true)) return
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         runCatching {
-            if (Build.VERSION.SDK_INT >= 33) {
-                ctx.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.registerReceiver(noisyReceiver, filter)
-            }
+            ContextCompat.registerReceiver(ctx, noisyReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             noisyRegistered = true
         }
     }
