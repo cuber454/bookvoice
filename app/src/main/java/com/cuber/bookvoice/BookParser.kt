@@ -19,7 +19,17 @@ import java.util.zip.ZipInputStream
  */
 object BookParser {
 
-    fun parse(fileName: String, data: ByteArray): BookDocument? {
+    fun parse(fileName: String, data: ByteArray): BookDocument? = parse(fileName, data, 0)
+
+    private fun parse(fileName: String, data: ByteArray, archiveDepth: Int): BookDocument? {
+        // Диагностика разбора относится к текущей книге.
+        lastFb2Error = null
+        lastRepairNote = null
+        if (fileName.endsWith(FBD_EXT, ignoreCase = true)) return null
+        if (isZip(data)) {
+            if (archiveDepth >= MAX_ARCHIVE_DEPTH || !BookZip.isComplete(data)) return null
+            return tryParse { parseArchive(fileName, data, archiveDepth + 1) }
+        }
         val byExt = parseByExt(fileName, data)
         if (byExt != null) return byExt
         // 06.12.2026: расширение может врать — каталог пометил книгу EPUB, а
@@ -33,7 +43,6 @@ object BookParser {
     /** Разбор по первым байтам, без опоры на имя файла (06.12.2026). */
     private fun parseByContent(data: ByteArray): BookDocument? {
         if (data.isEmpty()) return null
-        if (isZip(data)) return tryParse { parseEpub(data) ?: parseZip(data) }
         val head = String(data, 0, minOf(data.size, 4096), Charsets.UTF_8)
         return when {
             head.contains("<FictionBook", ignoreCase = true) -> tryParse { parseFb2(data) }
@@ -46,43 +55,20 @@ object BookParser {
 
     private fun parseByExt(fileName: String, data: ByteArray): BookDocument? {
         if (data.isEmpty()) return null
-        // Заметки о разборе — про ЭТУ книгу: старые значения сбили бы с толку
-        // журнал (см. MainActivity.lastOpenWhy).
-        lastFb2Error = null
-        lastRepairNote = null
         val lower = fileName.lowercase(Locale.ROOT)
-        // 0.4.70: файл описания flibusta (см. [FBD_EXT]) — не книга: в нём одни
-        // метаданные и ни одной главы. Разобравшись как FB2, он открылся бы
-        // пустой книгой, поэтому честно говорим «не читается».
-        if (lower.endsWith(FBD_EXT)) return null
-        // DOCX и ODT — ТОЖЕ zip, и раскладка у них другая. Проверяем их по
-        // расширению ДО общей zip-ветки: иначе epub-парсер не найдёт у них
-        // META-INF/container.xml, отвалится в parseZip, тот возьмёт первую
-        // запись архива ([Content_Types].xml), прочитает её как «текст» — и
-        // книга откроется мусором вместо «формат не читается». Не вышло
-        // разобрать как office-файл (битая подпись, чужое расширение) —
-        // падаем в обычный zip, как раньше.
-        if (lower.endsWith(".docx")) {
-            return tryParse { OfficeParser.parseDocx(data) } ?: tryParse { parseZip(data) }
-        }
-        if (lower.endsWith(".odt")) {
-            return tryParse { OfficeParser.parseOdt(data) } ?: tryParse { parseZip(data) }
-        }
         // HTML читается как есть: текст в файле готов, снимаем разметку.
         // (.xhtml здесь — САМОСТОЯТЕЛЬНЫЙ файл; главы внутри EPUB идут другим
         // путём, через parseEpub, и сюда не попадают.)
         if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")) {
             return tryParse { HtmlParser.parse(data) }
         }
-        // EPUB — тоже zip; пробуем сначала его (быстро отвалится, если внутри
-        // архива нет META-INF/container.xml), иначе ищем fb2/txt как раньше.
-        if (isZip(data)) return tryParse { parseEpub(data) ?: parseZip(data) }
         return when {
             lower.endsWith(".pdf") -> PdfParser.parse(data)
             lower.endsWith(".fb2") -> parseFb2(data)
             lower.endsWith(".xml") -> parseFb2(data) ?: parseTxt(decodeText(data))
             lower.endsWith(".txt") -> parseTxt(decodeText(data))
-            lower.endsWith(".zip") -> parseZip(data)
+            lower.endsWith(".zip") || lower.endsWith(".epub") ||
+                lower.endsWith(".docx") || lower.endsWith(".odt") -> null
             else -> {
                 if (looksBinary(data)) null
                 else tryParse { parseFb2(data) } ?: parseTxt(decodeText(data))
@@ -93,132 +79,14 @@ object BookParser {
     internal fun isZip(data: ByteArray): Boolean =
         data.size >= 4 && data[0] == 'P'.code.toByte() &&
             data[1] == 'K'.code.toByte() &&
-            (data[2] == 3.toByte() || data[2] == 5.toByte() || data[2] == 7.toByte())
+            ((data[2] == 3.toByte() && data[3] == 4.toByte()) ||
+                (data[2] == 5.toByte() && data[3] == 6.toByte()) ||
+                (data[2] == 7.toByte() && data[3] == 8.toByte()))
 
     private fun looksBinary(data: ByteArray): Boolean {
         var zero = 0
         for (b in data) if (b == 0.toByte()) zero++
         return data.size > 0 && zero * 20 > data.size
-    }
-
-    // ---------------- Чтение архива по центральному каталогу ----------------
-
-    /** Одна запись архива, уже распакованная в память. */
-    private class ZipItem(val name: String, val bytes: ByteArray)
-
-    private fun sig(b: ByteArray, at: Int, a: Int, c: Int, d: Int, e: Int): Boolean =
-        at >= 0 && at + 3 < b.size &&
-            b[at] == a.toByte() && b[at + 1] == c.toByte() &&
-            b[at + 2] == d.toByte() && b[at + 3] == e.toByte()
-
-    private fun le16(b: ByteArray, at: Int): Int =
-        (b[at].toInt() and 0xff) or ((b[at + 1].toInt() and 0xff) shl 8)
-
-    private fun le32(b: ByteArray, at: Int): Long =
-        (b[at].toLong() and 0xff) or
-            ((b[at + 1].toLong() and 0xff) shl 8) or
-            ((b[at + 2].toLong() and 0xff) shl 16) or
-            ((b[at + 3].toLong() and 0xff) shl 24)
-
-    /**
-     * Прочитать нужные записи архива ЧЕРЕЗ ЦЕНТРАЛЬНЫЙ КАТАЛОГ (06.12.2026).
-     *
-     * Зачем не [ZipInputStream]. Книга с домашнего каталога Сержа пришла
-     * правильным EPUB, но с записью `mimetype`, положенной без сжатия и с
-     * признаком «размер в конце» (data descriptor). По спецификации это
-     * допустимо, .NET и Android такой архив открывают, а `java.util.zip.
-     * ZipInputStream` отказывается на первой же записи: «only DEFLATED entries
-     * can have EXT descriptor». Разбор падал, и книга не открывалась с
-     * сообщением «формат не поддерживается или файл повреждён», хотя файл целый.
-     *
-     * Центральный каталог лежит в конце архива и знает размеры и смещения всех
-     * записей заранее, поэтому такие архивы читаются штатно.
-     *
-     * [accept] — какие записи вообще распаковывать (шрифты и картинки EPUB нам
-     * не нужны и в память не попадают). [maxEntry] — потолок на одну запись.
-     * null — центральный каталог не разобрать (тогда вызывающий берёт прежний
-     * путь через ZipInputStream).
-     */
-    private fun zipItems(
-        data: ByteArray,
-        maxEntry: Int,
-        accept: (String) -> Boolean,
-    ): List<ZipItem>? {
-        if (data.size < 22) return null
-        // Подпись конца центрального каталога (PK\x05\x06) ищем в последних
-        // 66 КБ: комментарий архива не длиннее 64 КБ.
-        var eocd = -1
-        val from = maxOf(0, data.size - 66 * 1024)
-        for (i in data.size - 22 downTo from) {
-            if (sig(data, i, 0x50, 0x4B, 0x05, 0x06)) {
-                eocd = i
-                break
-            }
-        }
-        if (eocd < 0) return null
-        val total = le16(data, eocd + 10)
-        val cdSize = le32(data, eocd + 12)
-        val cdOff = le32(data, eocd + 16)
-        // ZIP64 (0xffff/0xffffffff) книжными архивами не бывает; если пришёл —
-        // отдаём прежнему пути.
-        if (total == 0xffff || cdSize > data.size || cdOff > data.size) return null
-        var p = cdOff.toInt()
-        val out = ArrayList<ZipItem>()
-        for (n in 0 until total) {
-            if (p + 46 > data.size || !sig(data, p, 0x50, 0x4B, 0x01, 0x02)) break
-            val method = le16(data, p + 10)
-            val compSize = le32(data, p + 20)
-            val nameLen = le16(data, p + 28)
-            val extraLen = le16(data, p + 30)
-            val commentLen = le16(data, p + 32)
-            val localOff = le32(data, p + 42)
-            if (p + 46 + nameLen > data.size) break
-            val name = runCatching { String(data, p + 46, nameLen, Charsets.UTF_8) }.getOrDefault("")
-            p += 46 + nameLen + extraLen + commentLen
-            if (name.isEmpty() || name.endsWith("/")) continue
-            if (!accept(name.lowercase(Locale.ROOT))) continue
-            val bytes = readZipEntry(data, localOff.toInt(), method, compSize, maxEntry)
-            if (bytes != null) out.add(ZipItem(name, bytes))
-        }
-        return out
-    }
-
-    /** Распаковать одну запись по её смещению в файле. */
-    private fun readZipEntry(
-        data: ByteArray,
-        localOff: Int,
-        method: Int,
-        compSize: Long,
-        maxEntry: Int,
-    ): ByteArray? {
-        if (localOff <= 0 || localOff + 30 > data.size) return null
-        if (!sig(data, localOff, 0x50, 0x4B, 0x03, 0x04)) return null
-        val nameLen = le16(data, localOff + 26)
-        val extraLen = le16(data, localOff + 28)
-        val start = localOff + 30 + nameLen + extraLen
-        if (compSize < 0 || compSize > maxEntry.toLong()) return null
-        val end = start + compSize.toInt()
-        if (end > data.size || start < 0) return null
-        val raw = data.copyOfRange(start, end)
-        if (method == 0) return raw
-        if (method != 8) return null
-        return runCatching {
-            val inf = java.util.zip.Inflater(true)
-            try {
-                inf.setInput(raw)
-                val out = java.io.ByteArrayOutputStream(maxOf(compSize.toInt() * 3, 8192))
-                val buf = ByteArray(64 * 1024)
-                while (!inf.finished()) {
-                    val n = inf.inflate(buf)
-                    if (n == 0) break
-                    if (out.size() + n > maxEntry) return null
-                    out.write(buf, 0, n)
-                }
-                out.toByteArray()
-            } finally {
-                inf.end()
-            }
-        }.getOrNull()
     }
 
     // ---------------- Быстрые метаданные (название/автор) ----------------
@@ -236,24 +104,31 @@ object BookParser {
 
     /** Не разбираем всю книгу — только вытаскиваем название, автора и аннотацию
      *  для полки и окна «Информация о книге». */
-    fun peekMeta(fileName: String, data: ByteArray): BookMeta? {
+    fun peekMeta(fileName: String, data: ByteArray): BookMeta? = peekMeta(fileName, data, 0)
+
+    private fun peekMeta(fileName: String, data: ByteArray, archiveDepth: Int): BookMeta? {
         if (data.isEmpty()) return null
         val lower = fileName.lowercase(Locale.ROOT)
-        // DOCX/ODT — тоже zip, но их опись лежит в своём месте. Разбираем по
-        // расширению раньше общей zip-ветки: та назвала бы книгу по имени
-        // внутренней записи ([Content_Types].xml) — на полке вышло бы «файл».
-        if (lower.endsWith(".docx")) return tryParse { OfficeParser.peekDocx(data) } ?: zipMeta(data)
-        if (lower.endsWith(".odt")) return tryParse { OfficeParser.peekOdt(data) } ?: zipMeta(data)
+        if (isZip(data)) {
+            if (archiveDepth >= MAX_ARCHIVE_DEPTH) return null
+            return tryParse {
+                val entries = BookZip.index(data)
+                when (archiveExtension(fileName, data, entries)) {
+                    ".docx" -> OfficeParser.peekDocx(data)
+                    ".odt" -> OfficeParser.peekOdt(data)
+                    ".epub" -> epubPeekMeta(data, entries)
+                    else -> if (entries == null) {
+                        // Полка обычно получает только начало файла, без каталога ZIP.
+                        epubPeekMeta(data, null) ?: zipMeta(data)
+                    } else {
+                        indexedZipMeta(data, entries, archiveDepth + 1)
+                    }
+                }
+            }
+        }
         if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")) {
             return tryParse { HtmlParser.peek(data) }
         }
-        // EPUB-метаданные проверяем первыми: иначе zipMeta принял бы
-        // META-INF/container.xml за книгу и назвал бы её «container».
-        // tryParse обязателен: данные бывают УСЕЧЁННЫМИ (полка читает только
-        // начало файла, см. META_PREFIX), а разбор архива на обрыве бросает
-        // EOFException — см. nextEntry. Разбор метаданных не имеет права ронять
-        // приложение (msg6161).
-        if (isZip(data)) return tryParse { epubPeekMeta(data) ?: zipMeta(data) }
         return when {
             lower.endsWith(".fb2") || lower.endsWith(".xml") ->
                 metaFromText(data.copyOfRange(0, minOf(data.size, META_PREFIX)))
@@ -275,6 +150,20 @@ object BookParser {
         null
     }
 
+    private fun indexedZipMeta(data: ByteArray, entries: List<BookZip.Entry>, archiveDepth: Int): BookMeta? {
+        val ordered = entries.filter { isBookEntry(it.name) }
+            .sortedBy { zipBookPriority(it.name) }
+        for (entry in ordered) {
+            val name = entry.name
+            val bytes = entry.read(data)?.takeIf { it.isNotEmpty() } ?: continue
+            val meta = peekMeta(name, bytes, archiveDepth)
+            if (meta != null || name.endsWith(".fb2", ignoreCase = true) || name.endsWith(".txt", ignoreCase = true)) {
+                return meta?.copy(title = meta.title ?: cleanBookName(name)) ?: BookMeta(cleanBookName(name), null)
+            }
+        }
+        return null
+    }
+
     private fun zipMeta(data: ByteArray): BookMeta? {
         var fb2: BookMeta? = null
         var anyTxt: BookMeta? = null
@@ -283,7 +172,8 @@ object BookParser {
             while (entry != null && fb2 == null) {
                 if (!entry.isDirectory) {
                     val en = entry.name.lowercase(Locale.ROOT)
-                    val isBook = en.endsWith(".fb2") || en.endsWith(".xml") || en.endsWith(".txt")
+                    val isBook = isBookEntry(en) &&
+                        (en.endsWith(".fb2") || en.endsWith(".xml") || en.endsWith(".txt"))
                     if (isBook) {
                         // Читаем только начало записи: метаданные FB2 лежат в начале.
                         val prefix = readPrefix(zis, META_PREFIX)
@@ -491,177 +381,121 @@ object BookParser {
 
     // ---------------- ZIP ----------------
 
-    /** Потолок распаковки одной записи архива. Архив приходит из чужого
-     *  каталога и может развернуться во что угодно, а памяти у нас не
-     *  бесконечно: книга в 64 МБ — это уже подозрительно (fb2 такого размера
-     *  не бывает), и лучше оставить файл архивом, чем уронить приложение. */
-    private const val UNPACK_MAX = 64 * 1024 * 1024
+    private const val MAX_ARCHIVE_DEPTH = 4
 
-    /** Расширения, которые бывают в упаковках каталога, и как их сохранять:
-     *  `.htm` пишем как `.html`. Порядок = предпочтение (первое, что нашли,
-     *  побеждает только внутри своего ранга). `.xml` здесь НАМЕРЕННО нет: под
-     *  него маскируются чужие архивы, которые сами являются форматом, —
-     *  META-INF/container.xml у EPUB, word/document.xml у DOCX,
-     *  `[Content_Types].xml` у OOXML. Приняв такую запись за книгу, мы
-     *  сохранили бы обломок вместо книги. */
-    /** Служебный файл описания flibusta: `.fbd` — это FB2, в котором есть только
-     *  `<description>` (название, автор, аннотация), но нет ни одной главы.
-     *  Лежит в архиве рядом с самой книгой и книгой не является (см. [parseZip]). */
+    /** Описание книги из Флибусты содержит только метаданные. */
     internal const val FBD_EXT = ".fbd"
 
-    private val UNPACK_EXT = listOf(
-        ".fb2" to ".fb2",
+    private val PREFERRED_ZIP_EXT = listOf(".fb2", ".epub", ".docx", ".odt")
+
+    private val UNPACK_EXT = PREFERRED_ZIP_EXT.map { it to it } + listOf(
         ".html" to ".html",
         ".htm" to ".html",
         ".txt" to ".txt",
         ".rtf" to ".rtf",
         ".pdf" to ".pdf",
+        ".xhtml" to ".xhtml",
     )
 
-    /**
-     * Книга внутри архива, пришедшего вместо файла: байты и расширение.
-     *
-     * Нужна там, где файл надо СОХРАНИТЬ честно, а не просто прочитать
-     * ([CatalogActivity] при скачивании из каталога). flibusta помечает такие
-     * ссылки «+zip» (fb2+zip, txt+zip, html+zip, rtf+zip) и отдаёт
-     * `application/zip` с именем «Название.fb2.zip»; мы писали это под книжным
-     * расширением — .fb2, внутри которого архив. Внутри BookVoice это не мешало
-     * (архив определяется по содержимому, [isZip]), но в папке и на Диске файл
-     * врал о себе, и любая другая программа видела архив.
-     *
-     * null — книги внутри нет или архив битый: тогда файл сохраняют архивом.
-     *
-     * Картинки, которые лежат в упаковке рядом с книгой (у txt и html на
-     * flibusta это обложка и иллюстрации), не сохраняем: текст книги целиком в
-     * самом файле, а картинки мы всё равно не показываем. Служебный файл
-     * `.fbd` (см. [FBD_EXT]) тоже не книга и в списке расширений его нет.
-     */
-    fun unpackBookFile(data: ByteArray): Pair<ByteArray, String>? {
-        if (!isZip(data)) return null
-        // 06.12.2026: сначала по центральному каталогу (см. [zipItems]).
-        zipItems(data, UNPACK_MAX) { name -> UNPACK_EXT.any { name.endsWith(it.first) } }?.let { items ->
-            var best: Pair<ByteArray, String>? = null
-            var bestRank = UNPACK_EXT.size
-            for (it in items) {
-                val en = it.name.lowercase(Locale.ROOT)
-                val rank = UNPACK_EXT.indexOfFirst { en.endsWith(it.first) }
-                if (rank in 0 until bestRank) {
-                    best = it.bytes to UNPACK_EXT[rank].second
-                    bestRank = rank
-                    if (rank == 0) break
-                }
-            }
-            return best
+    private val UNPACK_SUFFIXES = UNPACK_EXT.map { it.first }
+    private val ZIP_BOOK_EXT = UNPACK_SUFFIXES.filterNot { it == ".rtf" } + listOf(".xml", ".zip")
+
+    private fun zipBookPriority(name: String): Int =
+        PREFERRED_ZIP_EXT.indexOfFirst { name.endsWith(it, ignoreCase = true) }
+            .takeIf { it >= 0 } ?: PREFERRED_ZIP_EXT.size
+
+    private fun isBookEntry(name: String, extensions: List<String> = ZIP_BOOK_EXT): Boolean {
+        val path = normName(name)
+        return !path.startsWith("meta-inf/") && !path.startsWith("__macosx/") &&
+            path != "[content_types].xml" && extensions.any { path.endsWith(it) }
+    }
+
+    private fun archiveExtension(fileName: String, data: ByteArray, entries: List<BookZip.Entry>?): String? {
+        val declared = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (entries == null) return when (declared) {
+            "epub", "docx", "odt" -> ".$declared"
+            else -> null
         }
+        return BookZip.containerExtension(data, entries, odtHint = declared == "odt")
+    }
+
+    private fun parseArchive(fileName: String, data: ByteArray, archiveDepth: Int): BookDocument? {
+        val entries = BookZip.index(data)
+        return when (archiveExtension(fileName, data, entries)) {
+            ".docx" -> OfficeParser.parseDocx(data)
+            ".odt" -> OfficeParser.parseOdt(data)
+            ".epub" -> parseEpub(data, entries)
+            else -> {
+                if (entries == null) parseEpub(data, null)?.let { return it }
+                parseZip(data, entries, archiveDepth)
+            }
+        }
+    }
+
+    /** Выбираем запись для распаковки скачанного ZIP. Книжные контейнеры сохраняются целиком. */
+    fun unpackBookFile(data: ByteArray): Pair<ByteArray, String>? {
+        if (!isZip(data) || !BookZip.isComplete(data)) return null
+        val entries = BookZip.index(data) ?: return streamedUnpack(data)
+        if (BookZip.containerExtension(data, entries) != null) return null
+        val candidates = entries.filter { isBookEntry(it.name, UNPACK_SUFFIXES) }
+            .map { entry -> entry to UNPACK_SUFFIXES.indexOfFirst { entry.name.endsWith(it, ignoreCase = true) } }
+            .sortedBy { it.second }
+        for ((entry, rank) in candidates) {
+            val bytes = entry.read(data)?.takeIf { it.isNotEmpty() } ?: continue
+            return bytes to UNPACK_EXT[rank].second
+        }
+        return null
+    }
+
+    private fun streamedUnpack(data: ByteArray): Pair<ByteArray, String>? {
         var best: Pair<ByteArray, String>? = null
         var bestRank = UNPACK_EXT.size
-        ZipInputStream(ByteArrayInputStream(data)).use { zis ->
-            var entry = nextEntry(zis)
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    val en = entry.name.lowercase(Locale.ROOT)
-                    val rank = UNPACK_EXT.indexOfFirst { en.endsWith(it.first) }
-                    if (rank in 0 until bestRank) {
-                        val bytes = readCapped(zis, UNPACK_MAX) ?: return null
-                        best = bytes to UNPACK_EXT[rank].second
-                        bestRank = rank
-                        // Верхний ранг — это FB2: лучше уже не будет.
-                        if (rank == 0) return@use
-                    }
-                }
-                entry = nextEntry(zis)
+        ZipInputStream(ByteArrayInputStream(data)).use { zip ->
+            while (true) {
+                val entry = nextEntry(zip) ?: break
+                if (entry.isDirectory) continue
+                val key = normName(entry.name)
+                if (key == CONTAINER_PATH || key == "word/document.xml" || key == "content.xml") return null
+                val bytes = tryParse { BookZip.readCapped(zip, BookZip.BOOK_LIMIT) } ?: return null
+                if (bytes.isEmpty() || !isBookEntry(key, UNPACK_SUFFIXES)) continue
+                val rank = UNPACK_SUFFIXES.indexOfFirst { key.endsWith(it) }
+                if (rank !in 0 until bestRank) continue
+                best = bytes to UNPACK_EXT[rank].second
+                bestRank = rank
             }
         }
         return best
     }
 
-    /** Прочитать запись архива целиком, но не больше [max] байт. null — запись
-     *  больше потолка или оборвалась: и то и другое значит «книги тут нет». */
-    private fun readCapped(zis: ZipInputStream, max: Int): ByteArray? {
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(64 * 1024)
-        while (true) {
-            val n = try {
-                zis.read(buf)
-            } catch (_: Exception) {
-                return null
+    /** Сначала пробуем FB2 и книжные контейнеры, затем остальные форматы по порядку. */
+    private fun parseZip(data: ByteArray, entries: List<BookZip.Entry>?, archiveDepth: Int): BookDocument? {
+        if (entries != null) {
+            val candidates = entries.filter { isBookEntry(it.name) }
+                .sortedBy { zipBookPriority(it.name) }
+            for (entry in candidates) {
+                val bytes = entry.read(data)?.takeIf { it.isNotEmpty() } ?: continue
+                tryParse { parse(entry.name, bytes, archiveDepth) }?.let { return it }
             }
-            if (n < 0) break
-            if (out.size() + n > max) return null
-            out.write(buf, 0, n)
+            return null
         }
-        return out.toByteArray()
-    }
 
-    /**
-     * Найти внутри архива любую читаемую книжку: .fb2, .txt, .xml или даже
-     * вложенный архив. Не обрывается на первом попавшемся битом файле —
-     * предпочитает корректный FB2, иначе берёт первый любой удавшийся файл.
-     */
-    private fun parseZip(data: ByteArray): BookDocument? {
-        // 06.12.2026: сначала по центральному каталогу (см. [zipItems]) — им
-        // читаются архивы, которые ZipInputStream отвергает с «only DEFLATED
-        // entries can have EXT descriptor».
-        zipItems(data, UNPACK_MAX) { name -> !name.endsWith(FBD_EXT) }?.let { items ->
-            var fb2: BookDocument? = null
-            var any: BookDocument? = null
-            for (it in items) {
-                if (fb2 != null) break
-                val en = it.name.lowercase(Locale.ROOT)
-                val bytes = it.bytes
-                if (bytes.isEmpty()) continue
-                when {
-                    en.endsWith(".fb2") || en.endsWith(".xml") -> {
-                        val d = parseFb2(bytes) ?: if (en.endsWith(".xml")) {
-                            parseTxt(decodeText(bytes))
-                        } else {
-                            null
-                        }
-                        if (d != null) fb2 = d
-                    }
-                    any == null -> any = tryParse { parse(it.name, bytes) }
-                }
-            }
-            return fb2 ?: any
-        }
-        var fb2: BookDocument? = null
-        var any: BookDocument? = null
-        ZipInputStream(ByteArrayInputStream(data)).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null && fb2 == null) {
-                if (!entry.isDirectory) {
-                    val en = entry.name.lowercase(Locale.ROOT)
-                    // 0.4.70 (архив «Жизнь в поместье» от Сергея): рядом с книгой
-                    // flibusta кладёт СЛУЖЕБНЫЙ файл описания `.fbd` — а это
-                    // настоящий FB2 из одной `<description>`: название, автор,
-                    // аннотация, ни одной главы. Идёт он ПЕРВОЙ записью архива,
-                    // разбирается как FB2 и закрывал дорогу самой книге: она
-                    // открывалась пустой. Файл описания книгой не считаем.
-                    if (en.endsWith(FBD_EXT)) {
-                        entry = zis.nextEntry
-                        continue
-                    }
-                    val bytes = zis.readBytes()
-                    if (bytes.isEmpty()) {
-                        entry = zis.nextEntry
-                        continue
-                    }
-                    when {
-                        en.endsWith(".fb2") || en.endsWith(".xml") -> {
-                            val d = parseFb2(bytes) ?: if (en.endsWith(".xml")) {
-                                parseTxt(decodeText(bytes))
-                            } else {
-                                null
-                            }
-                            if (d != null) fb2 = d
-                        }
-                        any == null -> any = tryParse { parse(entry.name, bytes) }
-                    }
-                }
-                entry = zis.nextEntry
+        // ZIP64 и другие варианты, для которых не удалось прочитать обычный каталог.
+        var fallback: BookDocument? = null
+        var fallbackPriority = Int.MAX_VALUE
+        ZipInputStream(ByteArrayInputStream(data)).use { zip ->
+            while (true) {
+                val entry = nextEntry(zip) ?: break
+                val bytes = tryParse { BookZip.readCapped(zip, BookZip.BOOK_LIMIT) } ?: break
+                if (bytes.isEmpty() || entry.isDirectory || !isBookEntry(entry.name)) continue
+                val priority = zipBookPriority(entry.name)
+                if (priority >= fallbackPriority) continue
+                val book = tryParse { parse(entry.name, bytes, archiveDepth) } ?: continue
+                if (priority == 0) return book
+                fallback = book
+                fallbackPriority = priority
             }
         }
-        return fb2 ?: any
+        return fallback
     }
 
     // ---------------- EPUB ----------------
@@ -676,8 +510,8 @@ object BookParser {
 
     /** EPUB — zip с книгой: контейнер указывает на OPF, OPF описывает порядок
      *  глав (spine), каждая глава — отдельный XHTML-файл. */
-    private fun parseEpub(data: ByteArray): BookDocument? {
-        val files = epubFiles(data)
+    private fun parseEpub(data: ByteArray, entries: List<BookZip.Entry>?): BookDocument? {
+        val files = epubFiles(data, entries)
         val container = files[CONTAINER_PATH] ?: return null
         val opfRel = containerRootfile(container) ?: return null
         val opfKey = normName(opfRel)
@@ -791,17 +625,25 @@ object BookParser {
     /** Прочитать только текстовые файлы EPUB (xhtml/opf/ncx) в память.
      *  Обрыв усечённого файла (msg6161) — не повод падать: отдаём то, что
      *  успели прочитать, и следующая запись уже не запрашивается (см. [nextEntry]). */
-    private fun epubFiles(data: ByteArray): HashMap<String, ByteArray> {
+    private fun epubFiles(
+        data: ByteArray,
+        entries: List<BookZip.Entry>?,
+        metadataOnly: Boolean = false,
+    ): HashMap<String, ByteArray> {
         val files = HashMap<String, ByteArray>()
-        // 06.12.2026: сначала по центральному каталогу — так читаются архивы, на
-        // которых спотыкается ZipInputStream (см. [zipItems]). Именно из-за него
-        // книга с домашнего каталога Сержа не открывалась.
-        val viaCentral = zipItems(data, UNPACK_MAX) { key ->
-            key == CONTAINER_PATH || EPUB_TEXT_EXT.any { key.endsWith(it) }
+        val extensions = if (metadataOnly) listOf(".opf", ".xml") else EPUB_TEXT_EXT
+        var remaining = BookZip.BOOK_LIMIT
+        fun save(key: String, bytes: ByteArray?) {
+            if (bytes != null && bytes.isNotEmpty() && key !in files) {
+                files[key] = bytes
+                remaining -= bytes.size
+            }
         }
-        if (viaCentral != null) {
-            for (item in viaCentral) {
-                if (item.bytes.isNotEmpty()) files[normName(item.name)] = item.bytes
+        if (entries != null) {
+            for (entry in entries) {
+                val key = normName(entry.name)
+                if (key in files || extensions.none { key.endsWith(it) }) continue
+                save(key, entry.read(data, remaining))
             }
             return files
         }
@@ -810,13 +652,11 @@ object BookParser {
             while (e != null) {
                 if (!e.isDirectory) {
                     val key = normName(e.name)
-                    if (key == CONTAINER_PATH || EPUB_TEXT_EXT.any { key.endsWith(it) }) {
-                        val b = try {
-                            zis.readBytes()
-                        } catch (_: Exception) {
-                            ByteArray(0)
-                        }
-                        if (b.isNotEmpty()) files[key] = b
+                    val wanted = extensions.any { key.endsWith(it) } && key !in files
+                    val bytes = tryParse { BookZip.readCapped(zis, if (wanted) remaining else BookZip.BOOK_LIMIT) }
+                        ?: break
+                    if (wanted) {
+                        save(key, bytes)
                     }
                 }
                 e = nextEntry(zis)
@@ -851,8 +691,8 @@ object BookParser {
     }
 
     /** Метаданные EPUB для полки — только container + OPF, без чтения глав. */
-    private fun epubPeekMeta(data: ByteArray): BookMeta? {
-        val files = epubFiles(data)
+    private fun epubPeekMeta(data: ByteArray, entries: List<BookZip.Entry>?): BookMeta? {
+        val files = epubFiles(data, entries, metadataOnly = true)
         val container = files[CONTAINER_PATH] ?: return null
         val opfRel = containerRootfile(container) ?: return null
         val opfText = files[normName(opfRel)]?.let { decodeText(it) } ?: return null
