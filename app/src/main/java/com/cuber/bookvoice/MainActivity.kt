@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -452,6 +453,11 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
     private var currentUri: String?
         get() = ReaderEngine.currentUri
         set(v) { ReaderEngine.currentUri = v }
+
+    // 12.12.2026: обложка в режиме «без текста». Кэшируем ответ по адресу
+    // книги: второй раз файл не открываем, а при смене книги начинаем заново.
+    private var coverUri: String? = null
+    private var coverBitmap: Bitmap? = null
     private var currentName: String?
         get() = ReaderEngine.currentName
         set(v) {
@@ -593,6 +599,37 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         // так встаёт на текущую главу с пометкой «сейчас». Статистика
         // осталась за названием книги.
         binding.tvPosition.setOnClickListener { showTocDialog() }
+        // 11.12.2026 (режим «как аудиокнига»): в нём вместо ленты предложений
+        // видна одна строка. Касание — пауза/продолжить, долгое нажатие —
+        // вернуть текст книги (и обратно настройкой).
+        // Той же датой, вечер: строка говорит ОДНО слово — что сделает касание
+        // («Пауза» / «Читать»), как кнопка внизу. Место, процент и остаток
+        // здесь больше не повторяются: они в строке над ползунком, а длинная
+        // фраза из трёх фактов и двух подсказок превращалась в шум.
+        binding.hiddenStatus.setOnClickListener { togglePlay() }
+        binding.hiddenStatus.setOnLongClickListener {
+            prefs.edit { putBoolean(KEY_UI_TEXT, true) }
+            applyReaderUi()
+            updatePosition()
+            toast(getString(R.string.hidden_text_back))
+            true
+        }
+        // Долгое нажатие НЕ описываем словами в самой строке: подпись уходит в
+        // действие доступности «вернуть текст книги», диктор назовёт его только
+        // тому, кто ищет действия. Класс кнопки — чтобы TalkBack сказал
+        // «кнопка», а не «текст».
+        binding.hiddenStatus.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+                info.addAction(
+                    AccessibilityNodeInfo.AccessibilityAction(
+                        AccessibilityNodeInfo.ACTION_LONG_CLICK,
+                        getString(R.string.hidden_restore_text),
+                    ),
+                )
+            }
+        }
         // Поиск по книге: короткое нажатие — панель (поле, микрофон,
         // Назад/Далее/Закрыть); долгое — сразу голосовой ввод слова.
         // 12.11.2026, решение Сержа: кнопки «Найти» в панели больше нет — её
@@ -2151,19 +2188,15 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (top < 0 || bottom < 0) return logShowSkip(row, "не знаю места предложения в абзаце")
         val above = binding.sentenceList.paddingTop
         val below = binding.sentenceList.height - binding.sentenceList.paddingBottom
-        // Держим строку под фокусом НЕ У САМОЙ КРОМКИ, а с запасом в четверть
-        // экрана (29.09.2026). Жалоба Сержа: «прокручиваю текст дальше — фокус
-        // прыгает на верхние кнопки, а сверху вниз всё нормально». Причина, судя
-        // по всему, в том, что у самой кромки диктор берётся прокручивать ленту
-        // сам — и теряет фокус. Пусть лучше подкручиваем мы, заранее: тогда
-        // строка всегда стоит с видимым запасом текста сверху и снизу.
-        val edge = ((below - above) / 4).coerceAtLeast((24 * resources.displayMetrics.density).toInt())
-        val delta = when {
-            top < above + edge -> top - above - edge
-            bottom > below - edge -> bottom - below + edge
-            else -> 0
+        // 13.12.2026: подкручиваем ТОЛЬКО если предложение целиком за пределами
+        // ленты. Обычный обход ведёт диктор и просит прокрутку сам — маленькими
+        // шагами (PageList). Наша подкрутка «с запасом» снова включала качание:
+        // фокус → наш сдвиг → диктор просит ещё.
+        val edge = dp2px(24f)
+        if (top >= above && bottom <= below) {
+            return logShowSkip(row, "предложение и так в ленте целиком")
         }
-        if (delta == 0) return logShowSkip(row, "предложение и так видно с запасом")
+        val delta = if (top < above) top - above - edge else bottom - below + edge
         Diag.log(
             this, "a11y",
             "диктор встал на предложение главы $chapter, предл. $sentence " +
@@ -3278,6 +3311,9 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         // VoicePicker; подпись меняем там же, где и всё остальное в наборе.
         voicePicker?.refreshPlayLabel()
         MediaSessionService.setPlaying(playing)
+        // 11.12.2026: в режиме без текста то же слово стоит крупно посередине
+        // экрана — меняем его здесь же, чтобы оно никогда не врало.
+        if (!prefs.getBoolean(KEY_UI_TEXT, true)) updateHiddenStatus()
     }
 
     /** Конструктор экрана (#58): по настройкам прячет или показывает элементы
@@ -3307,6 +3343,17 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         show(KEY_UI_MORE, binding.btnMore)
         show(KEY_UI_SPEED, binding.speedRow)
         show(KEY_UI_VOICE, binding.btnVoice)
+        // 11.12.2026: режим «без текста» — вместо ленты предложений одна строка
+        // о месте чтения. Всё остальное (шапка, ползунок, нижний ряд) остаётся
+        // как есть: экран читается как плеер, а не как страница книги.
+        val textShown = prefs.getBoolean(KEY_UI_TEXT, true)
+        binding.sentenceList.visibility = if (textShown) View.VISIBLE else View.GONE
+        binding.hiddenArea.visibility = if (textShown) View.GONE else View.VISIBLE
+        if (!textShown) updateHiddenStatus()
+        // В этом режиме ленты нет — диктору некуда вставать, кроме строки о
+        // месте чтения. Просим фокус только когда книга открыта: на пустом
+        // экране он мешал бы кнопке «Открыть файл».
+        if (!textShown && book != null) binding.hiddenStatus.requestFocus()
         // Панель «Голос» развёрнута на весь экран — соседей прячем СНОВА
         // (29.09.2026). Это ответ на жалобу Сержа: «открываю из книги настройки
         // голоса, а там в самом низу опять ползунок книги». applyReaderUi
@@ -3328,6 +3375,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             if (v !== binding.voiceArea) v.visibility = View.GONE
         }
         binding.sentenceList.visibility = View.GONE
+        binding.hiddenArea.visibility = View.GONE
     }
 
     /** Подпись текущей скорости над рядом кнопок «Медленнее/Быстрее». */
@@ -3409,6 +3457,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         )
         syncSlider()
         updateStats()
+        if (!prefs.getBoolean(KEY_UI_TEXT, true)) updateHiddenStatus()
     }
 
     /** Глобальный номер текущего предложения по всей книге. */
@@ -3542,6 +3591,51 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             Diag.log(this, "activity",
                 "на экране $pct% (глава $chapterIdx, предл. $sentenceIdx), в записи $recPct%")
         }
+    }
+
+    /** Строка вместо текста в режиме «как аудиокнига» (11.12.2026, просьба
+     *  Сержа). Одно слово — что сделает касание: «Пауза» при чтении, «Читать»
+     *  на паузе; те же слова, что на кнопке внизу. Главу, процент и остаток
+     *  сюда НЕ дублируем: они в строке над ползунком (жалоба Сержа «очень много
+     *  информации получается, шум»).
+     *
+     *  12.12.2026: если у книги есть обложка, на этом месте стоит она, а слово
+     *  уходит в описание для диктора — без картинки в обходе и без пустого
+     *  узла: касание и озвучка остаются те же, что были. */
+    private fun updateHiddenStatus() {
+        val word = if (book == null) {
+            ""
+        } else {
+            getString(if (playing) R.string.play_pause_pause else R.string.play_pause_play)
+        }
+        val cover = if (word.isEmpty()) null else readerCover()
+        binding.hiddenCover.visibility = if (cover != null) View.VISIBLE else View.GONE
+        if (cover != null) binding.hiddenCover.setImageBitmap(cover)
+        binding.hiddenStatus.text = if (cover != null) "" else word
+        binding.hiddenStatus.contentDescription = if (cover != null) word else null
+    }
+
+    /** Обложка текущей книги для середины экрана. Достаётся тем же [BookCovers],
+     *  что и на полке, в одной нитке и с кэшем на диске; пока её нет — null, и
+     *  показывается слово. Для книги без картинки обратного вызова не будет
+     *  вовсе (BookCovers помнит такие книги), слово так и останется. */
+    private fun readerCover(): Bitmap? {
+        val u = currentUri ?: return null
+        if (coverUri != u) {
+            coverUri = u
+            coverBitmap = null
+            val rec = runCatching { BookStore.byUri(this, u) }.getOrNull() ?: return null
+            val w = binding.hiddenCover.width.takeIf { it > 0 }
+                ?: (resources.displayMetrics.widthPixels - dp2px(48f))
+            val h = binding.hiddenCover.height.takeIf { it > 0 } ?: (w * 3 / 2)
+            BookCovers(applicationContext, w, h).request(rec) { bmp ->
+                if (coverUri == u) {
+                    coverBitmap = bmp
+                    if (!prefs.getBoolean(KEY_UI_TEXT, true)) updateHiddenStatus()
+                }
+            }
+        }
+        return coverBitmap
     }
 
     /** Минуты → «12 мин» / «1 ч 5 мин». Доли меньше минуты показываем «<1 мин». */
@@ -6089,6 +6183,8 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         // (и запоминаем — вернуть надо тем же значением).
         voiceSavedViews.add(binding.sentenceList to binding.sentenceList.visibility)
         binding.sentenceList.visibility = View.GONE
+        voiceSavedViews.add(binding.hiddenArea to binding.hiddenArea.visibility)
+        binding.hiddenArea.visibility = View.GONE
         binding.voicePanel.layoutParams =
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         binding.voiceScroll.layoutParams =
@@ -6390,6 +6486,10 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         internal const val KEY_UI_SLIDER = "ui_slider"
         internal const val KEY_UI_POSITION = "ui_position"
         internal const val KEY_UI_STATS = "ui_stats"
+        // 11.12.2026 (просьба Сержа: «как аудиокнига»): показывать ли ленту
+        // предложений. Снята — вместо текста одна строка о месте чтения
+        // (binding.hiddenStatus), кнопки и ползунок остаются как были.
+        internal const val KEY_UI_TEXT = "ui_book_text"
         internal const val KEY_UI_TOC = "ui_toc"
         internal const val KEY_UI_BOOKMARK = "ui_bookmark"
         internal const val KEY_UI_SPEED = "ui_speed_buttons"

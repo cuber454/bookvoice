@@ -95,10 +95,17 @@ internal object BookZip {
     }
 
     private fun containerExtension(paths: Set<String>, odtHint: Boolean, mime: () -> ByteArray?): String? {
+        // 14.12.2026: путь может лежать В ПАПКЕ («899535/META-INF/container.xml»).
+        // Флибуста так и упаковывает часть книг: раньше точное совпадение не
+        // находилось, EPUB считался обычным архивом, сохранялся как .zip — и
+        // потом не открывался («формат не поддерживается», журнал тестера
+        // 13.12). Теперь смотрим и на хвост пути.
+        fun has(name: String): Boolean =
+            paths.any { it == name || it.endsWith("/$name") }
         return when {
-            "meta-inf/container.xml" in paths -> ".epub"
-            "word/document.xml" in paths -> ".docx"
-            "content.xml" in paths -> {
+            has("meta-inf/container.xml") -> ".epub"
+            has("word/document.xml") -> ".docx"
+            has("content.xml") -> {
                 val type = mime()?.toString(Charsets.UTF_8)?.trim()
                 if (type == ODT_MIME || (type == null && odtHint)) ".odt" else null
             }

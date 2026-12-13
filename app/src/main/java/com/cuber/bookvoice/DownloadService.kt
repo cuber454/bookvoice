@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import java.io.File
+import java.util.Locale
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -193,6 +194,15 @@ class DownloadService : Service() {
     private var currentTitle: String? = null
     private val main = Handler(Looper.getMainLooper())
     private lateinit var nm: NotificationManager
+
+    /** Умно выбор формата книги: пробуем формат из настроек, потом epub → txt →
+     *  docx → fb2 → pdf → прочее. Возвращает первый доступный со ссылкой или null.
+     *  [preferedExt] — расширение, стоящее в настройках пользователя. */
+    /** Лучший ЧИТАЕМЫЙ формат (14.12.2026): общий выбор живёт в [pickReadableFormat],
+     *  здесь только дверь для пачки. Нечитаемые (mobi/rtf/doc) не берём даже как
+     *  последний вариант — иначе книга скачается и не откроется. */
+    private fun pickBestFormat(downloads: List<OpdsFormat>, preferedExt: String): OpdsFormat? =
+        pickReadableFormat(downloads, preferedExt)
 
     /** Что качаем одну книгу: всё, что нужно для скачивания и записи. [sub] —
      *  папка внутри папки скачивания («Автор» или «Автор/Серия»), null — корень
@@ -507,9 +517,29 @@ class DownloadService : Service() {
         var tooBig = false
         var pages = 0
         var noFile = 0
+        // Книги, у которых каталог дал только нечитаемые форматы (mobi/rtf/doc).
+        var unreadable = 0
+        // Сколько книг списка уже было на полке (12.12.2026): в журнал и итог —
+        // чтобы повторная закачка серии не выглядела как «ничего не качалось».
+        var already = 0
         try {
             val sources = HashSet<String>()
-            for (r in BookStore.all(this)) r.sourceUrl?.let { sources.add(it) }
+            // 12.12.2026 (жалоба Сержа: «качаю серию ещё раз — она качается
+            // заново, получаются дубли»): прямой ссылки для пропуска мало.
+            // Адрес книги у зеркал и сессий меняется, а файл на полке остаётся
+            // тот же. Поэтому помним ещё и «название + автор» уже имеющихся книг
+            // и по этой паре пропускаем. Нормализация грубая: регистр, знаки,
+            // пробелы — чтобы «Полиамория. Свобода выбирать» и «Полиамория:
+            // свобода выбирать» считались одной книгой.
+            val haveBooks = HashSet<String>()
+            for (r in BookStore.all(this)) {
+                r.sourceUrl?.let { sources.add(it) }
+                // 14.12.2026: «уже на полке» считаем только ЧИТАЕМЫЕ файлы.
+                // Иначе книга, скачанная когда-то в mobi и не открывающаяся,
+                // навсегда блокировала бы загрузку нормального FB2: пара
+                // «название + автор» совпала — и человек так и остался без книги.
+                if (readableFileName(r.name)) haveBooks.add(bookPair(r.displayTitle, r.author))
+            }
             val seen = HashSet<String>()
             val dlFmt = getSharedPreferences("reader", MODE_PRIVATE)
                 .getString(OpdsPrefs.KEY_DL_FMT, OpdsPrefs.DEFAULT_DL_FMT)
@@ -573,22 +603,32 @@ class DownloadService : Service() {
                         continue
                     }
                     if (item !is OpdsItem.Book) continue
-                    val fmt = item.downloads.firstOrNull { it.ext == ".$dlFmt" }
-                        ?: item.downloads.firstOrNull()
+                    // Умно: формат по умолчанию → epub → txt → docx → fb2 → pdf → прочее.
+                    val fmt = pickBestFormat(item.downloads, ".$dlFmt")
                     if (fmt == null || fmt.url.isBlank()) {
-                        // Каталог НЕ отдал ссылку на файл (найдено на Coollib
-                        // 22.11.2026: у самиздата и компиляций стоит
-                        // «Заблокировано! Скачивание невозможно» и в ленте нет
-                        // acquisition). Такие книги не потеря — их нельзя скачать
-                        // здесь в принципе, но молча их съедать нельзя:
-                        // человек не должен гадать, почему «7 из 21».
-                        noFile++
+                        // Каталог НЕ отдал ссылку на файл (Coollib, 22.11.2026:
+                        // «Заблокировано!») — или отдал только нечитаемое
+                        // (mobi/rtf/doc): 14.12.2026 такие больше не качаем,
+                        // иначе книга скачается и не откроется «формат не
+                        // поддерживается». Считаем отдельно, чтобы итог пачки
+                        // называл настоящую причину.
+                        if (item.downloads.any { it.url.isNotBlank() }) unreadable++ else noFile++
                         continue
                     }
                     if (!seen.add(fmt.url)) continue
                     if (fmt.url in sources || (item.url.isNotBlank() && item.url in sources)) {
+                        already++
                         continue
                     }
+                    // Та же книга уже на полке под другим адресом — второй файл
+                    // не нужен (12.12.2026). Внутри одной пачки так же отсекаем
+                    // одну книгу в разных форматах.
+                    val pair = bookPair(item.title, item.author)
+                    if (pair in haveBooks) {
+                        already++
+                        continue
+                    }
+                    haveBooks.add(pair)
                     // Форма папки (20.11.2026, «переделай: автор → серия»):
                     // список автора — «Автор», список серии — «Автор/Серия».
                     // 23.11.2026: авторскую пачку ведём по автору САМОЙ КНИГИ,
@@ -596,6 +636,10 @@ class DownloadService : Service() {
                     // («Книги по алфавиту») дало бы папку «Книги по алфавиту»,
                     // а не имя автора. У ленты «Книги автора X» авторы книг
                     // равны X — результат тот же.
+                    // 13.12.2026: раскладку по сериям внутри пачки автора
+                    // ОТМЕНИЛ (просьба Сержа «пускай, как раньше»): автор
+                    // качается в папку автора, а папка серии появляется только
+                    // при скачивании самой серии — «Автор/Серия».
                     val sub = if (kind == "series") seriesSub(item.author, name)
                     else authorSub(item.author) ?: DownloadStore.safeName(name)
                     specs.add(Spec(item.title, item.author, item.url, fmt, sub))
@@ -626,6 +670,8 @@ class DownloadService : Service() {
         }
         Diag.log(this, "opds", "пачка: собрано ${specs.size} книг со страниц $pages" +
             (if (noFile > 0) ", без файла $noFile" else "") +
+            (if (unreadable > 0) ", только нечитаемые форматы $unreadable" else "") +
+            (if (already > 0) ", уже на полке $already" else "") +
             (if (listFail != null) ", обход прервался: ${listFail?.message}" else ""))
         if (tooBig) {
             finishWith(getString(R.string.catalog_batch_toobig, BATCH_HARD_LIMIT), failed = true)
@@ -651,6 +697,7 @@ class DownloadService : Service() {
         }
         if (specs.isEmpty()) {
             val msg = if (listFail != null) netText(this, listFail, book = true)
+            else if (unreadable > 0) getString(R.string.catalog_batch_unreadable, unreadable)
             else if (noFile > 0) getString(R.string.catalog_batch_nofile)
             else getString(R.string.catalog_batch_none)
             finishWith(msg, failed = listFail != null)
@@ -668,7 +715,8 @@ class DownloadService : Service() {
         val goMsg = getString(R.string.catalog_batch_go, nStr, disp) +
             // Coollib-уроки (22.11.2026): часть списка каталог не отдаёт вовсе —
             // человек слышит это сразу, а не гадает потом.
-            if (noFile > 0) " " + getString(R.string.catalog_batch_nofile_more, noFile) else ""
+            (if (noFile > 0) " " + getString(R.string.catalog_batch_nofile_more, noFile) else "") +
+            (if (unreadable > 0) " " + getString(R.string.catalog_batch_unreadable_more, unreadable) else "")
         main.post { toast(goMsg) }
         downloadAll(name, specs)
     }
@@ -758,6 +806,17 @@ class DownloadService : Service() {
         }
         val sn = DownloadStore.safeName(s).takeIf { it.isNotBlank() && it != "book" } ?: return an
         return if (sn.equals(an, ignoreCase = true)) an else "$an/$sn"
+    }
+
+    /** Ключ «уже есть» для пачки: название и автор без регистра, знаков и
+     *  лишних пробелов. По нему видно одну и ту же книгу под разными адресами
+     *  (жалоба Сержа 12.12.2026 о повторной закачке серии). */
+    private fun bookPair(title: String?, author: String?): String {
+        fun norm(s: String?): String =
+            (s ?: "").lowercase(Locale.ROOT)
+                .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+                .trim()
+        return norm(title) + "|" + norm(author)
     }
 
     /** Пакет, второй шаг: качать подряд. Одна упавшая книга пачку НЕ рвёт —

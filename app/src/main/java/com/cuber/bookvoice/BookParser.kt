@@ -469,7 +469,12 @@ object BookParser {
             val bytes = entry.read(data)?.takeIf { it.isNotEmpty() } ?: continue
             return bytes to UNPACK_EXT[rank].second
         }
-        return null
+        // 14.12.2026: если по каталогу архива книгу достать не вышло (формат
+        // записи, CRC, необычная упаковка), идём вторым, независимым путём —
+        // читаем архив потоком. Раньше в этом случае книга сохранялась как
+        // .zip и потом не открывалась: «формат не поддерживается» (журнал
+        // тестера 13.12, 13 книг подряд).
+        return streamedUnpack(data)
     }
 
     private fun streamedUnpack(data: ByteArray): Pair<ByteArray, String>? {
@@ -480,7 +485,11 @@ object BookParser {
                 val entry = nextEntry(zip) ?: break
                 if (entry.isDirectory) continue
                 val key = normName(entry.name)
-                if (key == CONTAINER_PATH || key == "word/document.xml" || key == "content.xml") return null
+                // Хвост пути, а не только корень: контейнер бывает в папке.
+                if (key == CONTAINER_PATH || key.endsWith("/$CONTAINER_PATH") ||
+                    key == "word/document.xml" || key.endsWith("/word/document.xml") ||
+                    key == "content.xml" || key.endsWith("/content.xml")
+                ) return null
                 val bytes = tryParse { BookZip.readCapped(zip, BookZip.BOOK_LIMIT) } ?: return null
                 if (bytes.isEmpty() || !isBookEntry(key, UNPACK_SUFFIXES)) continue
                 val rank = UNPACK_SUFFIXES.indexOfFirst { key.endsWith(it) }

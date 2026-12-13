@@ -52,11 +52,32 @@ class PageList @JvmOverloads constructor(
         return true
     }
 
-    /** Свайп экранного диктора вверх/вниз — тоже страница. */
+    /** Свайп экранного диктора вверх/вниз.
+     *
+     *  14.12.2026 (жалоба Сержа: «на объектах фокус вылетел из текста на кнопку
+     *  „Голос“»): платформа прокручивает ПЛАВНО, и пока идёт анимация, строка
+     *  под фокусом успевает пересобраться. Диктор теряет узел, а со следующего
+     *  свайпа начинает обход заново — с заголовка и кнопок. В журнале это видно
+     *  как «диктор ушёл с (без текста)» и сразу «Полиамория…», «Голос»,
+     *  «След.».
+     *  Теперь прокручиваем сами, но МГНОВЕННО и на почти экран (с небольшим
+     *  нахлёстом): раскладка готова сразу, и диктору есть куда встать. Место
+     *  чтения не меняем — это только показ. */
     override fun performAccessibilityAction(action: Int, args: Bundle?): Boolean {
+        val h = height.takeIf { it > 0 } ?: return super.performAccessibilityAction(action, args)
+        val overlap = (48 * resources.displayMetrics.density).toInt()
+        val step = (h - overlap).coerceAtLeast(h / 2)
         when (action) {
-            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> if (flip(1)) return true
-            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> if (flip(-1)) return true
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> {
+                scrollBy(0, step)
+                Diag.log(context, "a11y", "скролл диктора вперёд: $step px (почти экран, сразу)")
+                return true
+            }
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> {
+                scrollBy(0, -step)
+                Diag.log(context, "a11y", "скролл диктора назад: $step px (почти экран, сразу)")
+                return true
+            }
         }
         return super.performAccessibilityAction(action, args)
     }

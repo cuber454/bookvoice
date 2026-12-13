@@ -320,6 +320,50 @@
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
             android:scrollbars="vertical" />
+
+        <!-- 11.12.2026 (просьба Сержа: «как аудиокнига — без текста на экране»):
+             вместо ленты — одна крупная строка-кнопка. Текст в ней — ОДНО слово,
+             что сделает касание («Пауза» / «Читать»); место, процент и остаток
+             человек читает в строке над ползунком, здесь они были бы шумом
+             (жалоба Сержа 11.12 вечером). Долгое нажатие возвращает текст.
+             Видимость решает настройка «Текст книги» (MainActivity.KEY_UI_TEXT).
+
+             12.12.2026 (просьба Сержа: «обложку вместо большой кнопки
+             play-пауза, если она есть»): на месте строки — обложка книги.
+             Картинка не фокусируется и не озвучивается («картинка» была бы
+             лишней остановкой): единственный узел здесь по-прежнему TextView,
+             он и ловит касание; при обложке слово уходит в contentDescription,
+             чтобы диктор назвал действие, а не пустоту. Нет обложки — как было:
+             крупное слово. -->
+        <FrameLayout
+            android:id="@+id/hiddenArea"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/hiddenCover"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/hiddenStatus"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:paddingStart="24dp"
+                android:paddingEnd="24dp"
+                android:paddingTop="24dp"
+                android:paddingBottom="24dp"
+                android:textSize="24sp"
+                android:focusable="true"
+                android:clickable="true" />
+        </FrameLayout>
     </LinearLayout>
 
     <TextView

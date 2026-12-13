@@ -213,10 +213,20 @@ object DownloadStore {
                 parent = ensureChildDir(ctx, tree, parent, seg) ?: break
             }
         }
-        val doc = DocumentsContract.createDocument(
-            ctx.contentResolver, parent, mimeForExt(ext), base + ext,
+        val name = base + ext
+        // 12.12.2026 (жалоба Сержа: «качаю серию ещё раз — получаются дубли»):
+        // провайдер на одинаковое имя делает «книга (1).fb2», и на полке
+        // появляется вторая строка той же книги. Файл с ТЕМ ЖЕ именем в этой
+        // папке перезаписываем: имя построено из названия книги, значит это
+        // она и есть.
+        val existing = findChildDoc(ctx, tree, parent, name, dirs = false)
+        if (existing != null) Diag.log(ctx, "opds", "файл «$name» уже есть — перезаписываю, дубль не плодлю")
+        val doc = existing ?: DocumentsContract.createDocument(
+            ctx.contentResolver, parent, mimeForExt(ext), name,
         ) ?: throw OpdsException("не удалось создать файл в выбранной папке")
-        val out = ctx.contentResolver.openOutputStream(doc)
+        // «wt» — запись с начала и обрезка: без него старый хвост остался бы в файле.
+        val out = (runCatching { ctx.contentResolver.openOutputStream(doc, "wt") }.getOrNull()
+            ?: runCatching { ctx.contentResolver.openOutputStream(doc) }.getOrNull())
             ?: throw OpdsException("не удалось записать файл в выбранную папку")
         out.use { payload.writeTo(it) }
         // 06.12.2026: проверяем, что провайдер записал всё. Недописанный файл на
@@ -235,18 +245,28 @@ object DownloadStore {
      *  сам tree-uri понимают некоторые провайдеры как корень) — существующая по
      *  имени или свежесозданная. null — не вышло. */
     private fun ensureChildDir(ctx: Context, tree: Uri, parent: Uri, name: String): Uri? {
-        val docId = dirDocId(ctx, tree, parent)
-        val probe = if (docId != null) DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId) else return null
-        val found = runCatching {
+        findChildDoc(ctx, tree, parent, name, dirs = true)?.let { return it }
+        return runCatching {
+            DocumentsContract.createDocument(
+                ctx.contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name,
+            )
+        }.getOrNull()
+    }
+
+    /** Ребёнок папки [parent] с именем [name]: папка ([dirs] = true) или файл
+     *  (false). Один запрос на всё: и «есть ли уже такая папка», и «есть ли уже
+     *  такой файл». 06.12.2026: имя папки обязано быть в ЗАПРОСЕ — раньше его
+     *  здесь не было, сравнение всегда давало «не нашли», и каждая загрузка
+     *  создавала папку заново («Халеви Маша (1)», «(2)»…). */
+    private fun findChildDoc(ctx: Context, tree: Uri, parent: Uri, name: String, dirs: Boolean): Uri? {
+        val docId = dirDocId(ctx, tree, parent) ?: return null
+        val probe = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+        return runCatching {
             ctx.contentResolver.query(
                 probe,
                 arrayOf(
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                     DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    // 06.12.2026: имя папки обязано быть в ЗАПРОСЕ. Раньше его
-                    // здесь не было, провайдер не отдавал колонку, сравнение с
-                    // именем всегда давало «не нашли» — и каждая загрузка
-                    // создавала папку заново («Халеви Маша (1)», «(2)»…).
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 ),
                 null, null, null,
@@ -255,7 +275,8 @@ object DownloadStore {
                 val iMime = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 val iName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 while (c.moveToNext()) {
-                    if (c.getString(iMime) != DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val isDir = c.getString(iMime) == DocumentsContract.Document.MIME_TYPE_DIR
+                    if (isDir != dirs) continue
                     val got = if (iName >= 0) c.getString(iName) else null
                     if (got.equals(name, ignoreCase = true)) {
                         return@use DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(iId))
@@ -263,12 +284,6 @@ object DownloadStore {
                 }
                 null
             }
-        }.getOrNull()
-        if (found != null) return found
-        return runCatching {
-            DocumentsContract.createDocument(
-                ctx.contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name,
-            )
         }.getOrNull()
     }
 
@@ -341,7 +356,11 @@ object DownloadStore {
     private fun unpackDownload(ctx: Context, fmt: OpdsFormat, bytes: ByteArray): Pair<ByteArray, String> {
         val inner = BookParser.unpackBookFile(bytes)
         if (inner == null) {
-            Diag.log(ctx, "opds", "книга пришла архивом, а книги внутри нет (${bytes.size} байт) — сохраняю как .zip")
+            // Что лежит внутри — в журнал, чтобы в следующий раз не гадать.
+            val names = runCatching {
+                BookZip.index(bytes)?.take(5)?.joinToString(", ") { it.name }
+            }.getOrNull() ?: "каталог архива не прочитан"
+            Diag.log(ctx, "opds", "книга пришла архивом, а книги внутри нет (${bytes.size} байт): $names — сохраняю как .zip")
             return bytes to ".zip"
         }
         Diag.log(ctx, "opds", "книга пришла архивом ${fmt.ext} — разворачиваю: ${bytes.size} → ${inner.first.size} байт, ${inner.second}")
@@ -386,15 +405,11 @@ object DownloadStore {
         else -> "application/octet-stream"
     }
 
-    private fun uniqueFile(dir: File, base: String, ext: String): File {
-        var f = File(dir, base + ext)
-        var n = 1
-        while (f.exists()) {
-            f = File(dir, "$base ($n)$ext")
-            n++
-        }
-        return f
-    }
+    /** Файл под именем книги. 12.12.2026 (жалоба Сержа «повторная закачка серии
+     *  даёт дубли»): если файл с таким именем уже есть — это та же книга, её и
+     *  перезаписываем, а не плодим «имя (1).fb2». Имя построено из названия, так
+     *  что «(1)» на полке означал бы вторую строку той же книги. */
+    private fun uniqueFile(dir: File, base: String, ext: String): File = File(dir, base + ext)
 
     /** Имя файла из названия книги: буквы, цифры и безобидная пунктуация;
      *  пустое — «book». Длина ограничена, чтобы длинные названия не упирались

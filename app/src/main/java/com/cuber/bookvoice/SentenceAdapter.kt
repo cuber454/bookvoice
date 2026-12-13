@@ -130,8 +130,26 @@ class SentenceAdapter(
             var s = 0
             var firstParagraph = true
             while (s < c.sentences.size) {
+                // 14.12.2026: абзац режем на КУСКИ не длиннее [CHUNK_CHARS].
+                // Причина — доступность. Строка ленты высотой в два-три экрана
+                // ломала обход диктора: он прокручивал «страницей», попадал
+                // внутрь такой строки, и после прокрутки вставал не туда —
+                // фразы повторялись и терялись (журналы 12-13.12). Высота
+                // строки теперь не больше примерно половины экрана, поэтому
+                // прокрутка всегда попадает на границу строки, как в обычном
+                // списке. Для глаза это тот же книжный текст: куски абзаца
+                // нарисованы встык, красная строка — только у первого.
                 var e = s + 1
-                while (e < c.sentences.size && !c.sentences[e].paragraphStart) e++
+                var chars = charCount(c.sentences[s])
+                var sameParagraph = true
+                while (sameParagraph && e < c.sentences.size && chars < CHUNK_CHARS) {
+                    if (c.sentences[e].paragraphStart) {
+                        sameParagraph = false
+                    } else {
+                        chars += charCount(c.sentences[e])
+                        e++
+                    }
+                }
                 rows.add(
                     paragraphRow(ch, s, c.sentences.subList(s, e), indent = !firstParagraph)
                 )
@@ -142,6 +160,9 @@ class SentenceAdapter(
         resetState()
         notifyDataSetChanged()
     }
+
+    /** Сколько знаков в предложении (по нему режем абзац на куски). */
+    private fun charCount(s: Sentence): Int = s.text.length + 1
 
     /** Абзац: предложения сшиваются в один текст, их границы запоминаем. */
     private fun paragraphRow(
@@ -270,20 +291,22 @@ class SentenceAdapter(
      *  Возвращает false, если строки для этого места в ленте нет (лента разошлась
      *  с книгой) — читалка пишет об этом в журнал.
      *
-     *  29.10.2026 (жалоба Сержа «читает дальше, а подсветка не переключается»).
-     *  Прежде при том же самом месте функция выходила сразу, ничего не перерисовав.
-     *  Один раз этого хватало, но строку мог перерисовать кто-то ещё (пересборка
-     *  ленты, смена выделения, возврат из другого окна), и подсветка оставалась
-     *  на прежнем месте, пока чтение шло вперёд. Теперь строку перерисовываем
-     *  ВСЕГДА — лишняя перерисовка одного абзаца дешевле, чем человек, читающий
-     *  без подсветки. */
+     *  ВАЖНО (12.12.2026). Прежде строку перерисовывали ВСЕГДА, даже когда место
+     *  не менялось (29.10.2026 так лечили «подсветка осталась на прежнем
+     *  месте»). При обходе свайпами диктора это оказалось хуже болезни: каждое
+     *  обновление места — `notifyItemChanged` — пересобирало абзац и сбрасывало
+     *  дерево доступности, и диктор вставал на то же предложение второй раз
+     *  (жалоба Сержа «ходит по одному и тому же элементу дважды»). Теперь
+     *  перерисовываем только при СМЕНЕ места; та прежняя беда возникала именно
+     *  на смене и этим путём остаётся закрытой. */
     fun setCurrent(chapter: Int, sentence: Int): Boolean {
         val old = currentRow()
         val same = chapter == curChapter && sentence == curSentence
+        if (same) return currentRow() >= 0
         curChapter = chapter
         curSentence = sentence
         val new = currentRow()
-        if (!same && old >= 0 && old != new) repaint(old)
+        if (old >= 0 && old != new) repaint(old)
         if (new >= 0) repaint(new)
         return new >= 0
     }
@@ -360,9 +383,18 @@ class SentenceAdapter(
             }
             is ParagraphVH -> {
                 val v = holder.tv
-                v.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSp.toFloat())
-                v.text = highlight(row, v)
-                v.bindSentences(row.starts, row.ends)
+                // 12.12.2026 (жалоба Сержа «фразы повторяются»): при прокрутке
+                // RecyclerView перепривязывает строки, и `setText` тем же самым
+                // текстом заставлял диктора переспрашивать узел и повторять
+                // предложение. Если на строке уже нарисовано ровно это, текст не
+                // трогаем; слушатели обновляем всегда — они держат номер строки.
+                val key = bindKey(row, v)
+                if (v.bindKey != key) {
+                    v.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSp.toFloat())
+                    v.text = highlight(row, v)
+                    v.bindSentences(row.starts, row.ends)
+                    v.bindKey = key
+                }
                 v.onSentenceClick = { i -> onSentenceClick(row.chapter, row.first + i) }
                 v.onSentenceLongClick = { i -> onSentenceLongClick(row.chapter, row.first + i) }
                 v.onSentenceDict = { i -> onSentenceDict(row.chapter, row.first + i) }
@@ -433,6 +465,18 @@ class SentenceAdapter(
         return text
     }
 
+    /** Всё, от чего зависит нарисованный вид строки: текст, подсветка, красная
+     *  строка, размер шрифта и цвета. Совпал — перерисовывать нечего
+     *  (12.12.2026). */
+    private fun bindKey(row: Row, v: ParagraphView): String {
+        val ctx = v.context
+        return row.text + "|" + row.indent + "|" + row.chapter + "," + row.first +
+            "|" + curChapter + "," + curSentence +
+            "|" + anchorChapter + "," + anchorSentence +
+            "|" + selFrom + "|" + selTo + "|" + fontSp +
+            "|" + SelColor.bg(ctx) + "," + SelColor.fg(ctx)
+    }
+
     private fun dp(view: View): Int = (INDENT_DP * view.resources.displayMetrics.density).toInt()
 
     class ParagraphVH(val tv: ParagraphView) : RecyclerView.ViewHolder(tv)
@@ -440,6 +484,11 @@ class SentenceAdapter(
 
     private companion object {
         const val INDENT_DP = 24f
+
+        /** Потолок куска абзаца в знаках (14.12.2026). Примерно 8–10 строк при
+         *  шрифте 20sp: строка ленты не должна быть выше экрана, иначе диктор
+         *  теряет место при прокрутке. */
+        const val CHUNK_CHARS = 600
 
         /** Пробелы и переводы строки внутри предложения — к одному пробелу:
          *  абзац должен выглядеть одной строкой, как в книге. */

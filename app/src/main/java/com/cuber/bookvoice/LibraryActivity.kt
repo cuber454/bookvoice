@@ -19,6 +19,7 @@ import android.graphics.drawable.Drawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -1683,8 +1684,11 @@ class LibraryActivity(private val act: SectionActivity) {
     /** msg5939/5947: подтверждение очистки категории. Галочка «удалить и файлы»
      *  — пунктом списка с флажком (setMultiChoiceItems), а не голым квадратиком
      *  в вёрстке: скринридер проговаривает «отмечено/не отмечено», и сам выбор
-     *  слышен. Состояние НЕ запоминаем: каждый раз снята, иначе привычное
-     *  «Удалить» однажды снесёт файлы по инерции от прошлого раза. */
+     *  слышен.
+     *  11.12.2026, просьба Сержа: состояние галочки ТЕПЕРЬ ЗАПОМИНАЕТСЯ (раньше
+     *  каждый раз было снято, чтобы случайно не снести файлы). Человек сам
+     *  решает, как ему удобнее: поставил один раз «удалять и файлы» — так и
+     *  будет в следующий раз, и текст подсказки говорит об этом честно. */
     private fun confirmClearCategory() {
         val recs = shownRecords.toList()
         if (recs.isEmpty()) return
@@ -1698,21 +1702,32 @@ class LibraryActivity(private val act: SectionActivity) {
                 .show()
             return
         }
-        val files = booleanArrayOf(false)
-        // 16.10.2026 (264x): на «Все» в заголовке тоже без названия вкладки —
-        // «Удалить 49 книг с полки?» вместо «Удалить 49 книг из категории „Все“?».
         val title = if (filterMode == FILTER_ALL) {
             plurals(R.plurals.cat_clear_all_title, recs.size)
         } else {
             plurals(R.plurals.cat_clear_title, recs.size, label)
         }
+        // 11.12.2026: галочка — НАСТОЯЩИЙ флажок в теле окна, а не
+        // setMultiChoiceItems. Проверено на эмуляторе: Material-диалог с
+        // сообщением и списком флажков показывает только сообщение, а строка с
+        // галочкой в разметку не попадает вовсе — Серж поэтому и просил
+        // «добавить галочку», хотя код её передавал.
+        val box = CheckBox(act).apply {
+            text = getString(R.string.cat_clear_files)
+            isChecked = prefs.getBoolean(KEY_CLEAR_WITH_FILES, false)
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            textSize = 17f
+        }
         MaterialAlertDialogBuilder(act)
             .setTitle(title)
             .setMessage(R.string.cat_clear_msg)
-            .setMultiChoiceItems(arrayOf(getString(R.string.cat_clear_files)), files) { _, which, on ->
-                files[which] = on
+            .setView(box)
+            .setPositiveButton(R.string.cat_clear_yes) { _, _ ->
+                // Запоминаем выбор человека сразу: это привычка, а не свойство
+                // одного окна (просьба Сержа 11.12.2026).
+                prefs.edit { putBoolean(KEY_CLEAR_WITH_FILES, box.isChecked) }
+                clearCategory(recs, box.isChecked)
             }
-            .setPositiveButton(R.string.cat_clear_yes) { _, _ -> clearCategory(recs, files[0]) }
             .setNegativeButton(getString(R.string.dialog_cancel), null)
             .show()
     }
@@ -3854,6 +3869,10 @@ class LibraryActivity(private val act: SectionActivity) {
         // Спрятанные от скана адреса и пути переехали в [BookDelete] 07.10.2026.
         private const val KEY_LIB_FILTER = "lib_filter"
         private const val KEY_LIB_VIEW = "lib_view"
+        /** 11.12.2026 (просьба Сержа): помнить, поставлена ли в окне «Удалить
+         *  все книги» галочка «удалить и файлы». Значение — привычка человека,
+         *  а не свойство одного окна, поэтому живёт в настройках. */
+        private const val KEY_CLEAR_WITH_FILES = "lib_clear_with_files"
 
         /** Обложки карточек-сетки (23.09.2026): галочка в настройках, раздел
          *  «Библиотека и скачанные». Внутренняя, а не private: настройки пишут

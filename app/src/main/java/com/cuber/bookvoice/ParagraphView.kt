@@ -168,8 +168,10 @@ class ParagraphView @JvmOverloads constructor(
         override fun getVisibleVirtualViews(virtualViewIds: MutableList<Int>) {
             for (i in starts.indices) {
                 // Пустые предложения (в книге бывает) пропускаем: узла без текста
-                // диктору не отдаём.
-                if (ends[i] > starts[i]) virtualViewIds.add(i)
+                // диктору не отдаём. 12.12.2026: и «предложения» из одних точек
+                // тоже — диктор вставал на узел «.» и молчал, человек думал, что
+                // жест не сработал.
+                if (hasWords(i)) virtualViewIds.add(i)
             }
             // msg6338: диктор обошёл абзац — видно в diag.log, кто именно.
             seenNodes++
@@ -183,7 +185,11 @@ class ParagraphView @JvmOverloads constructor(
             val i = virtualViewId
             if (i !in starts.indices) {
                 node.contentDescription = ""
-                node.setBoundsInScreen(boundsOfSentenceOnScreen(i))
+                // 13.12.2026: границы задаём ШТАТНЫМ способом библиотеки —
+                // setBoundsInScreenFromBoundsInParent. Он сам прибавит положение
+                // абзаца на экране и выставит экранные координаты; устаревший
+                // setBoundsInParent в нашем коде больше не зовётся.
+                setBoundsInScreenFromBoundsInParent(node, guessBounds())
                 return
             }
             node.text = text.subSequence(starts[i], ends[i])
@@ -235,8 +241,11 @@ class ParagraphView @JvmOverloads constructor(
             // из разметки абзаца, а пометки ссылок (URLSpan) в нём уже стоят —
             // диктор читает их как ссылки, этому пункту меню остаётся их открыть.
             if (urlsIn(i).isNotEmpty()) node.addAction(actLink)
-            // Диктор рисует рамку по экранным координатам виртуального узла.
-            node.setBoundsInScreen(boundsOfSentenceOnScreen(i))
+            // 13.12.2026: оба вида координат выставляет библиотека. Прямоугольник
+            // считаем в координатах абзаца (boundsOfSentence), а экранные
+            // координаты ExploreByTouchHelper выводит сам — это и есть замена
+            // устаревшему setBoundsInParent, без него узел терялся на границах.
+            setBoundsInScreenFromBoundsInParent(node, boundsOfSentence(i))
             // Абзац только что привязан и ещё не измерен — границы сейчас
             // прикидка; после замера попросим диктора переспросить.
             if (layout == null) refreshBoundsSoon()
@@ -340,8 +349,16 @@ class ParagraphView @JvmOverloads constructor(
                 // Число берём у действия: в публичном SDK константы-числа нет,
                 // есть само действие (AccessibilityAction, API 21).
                 ACT_SHOW_ON_SCREEN -> {
-                    onSentenceShow?.invoke(i)
-                    true
+                    // 13.12.2026, проба 351: БОЛЬШЕ НЕ ПРОКРУЧИВАЕМ САМИ.
+                    // Журнал показал, что диктор просит показать узел почти на
+                    // каждом шаге («показываю, сдвиг 342/570/617»), и каждая
+                    // такая подкрутка дёргала ленту — отсюда «притормаживает по
+                    // объектам» и качели с прокруткой контейнера. Отдаём действие
+                    // платформе: пусть показывает узел штатным способом, как в
+                    // любом списке. Возврат false — это «я не взялся», и TalkBack
+                    // сам делает прокрутку.
+                    Diag.log(context, "a11y", "показ узла диктора (предл. $i): отдаю платформе")
+                    false
                 }
                 else -> false
             }
@@ -592,11 +609,43 @@ class ParagraphView @JvmOverloads constructor(
     }
 
     /** Задать границы предложений внутри уже выставленного [text].
-     *  Звать после `text = …` — смещения считаются по его длине. */
+     *  Звать после `text = …` — смещения считаются по его длине.
+     *
+     *  12.12.2026 (жалоба Сержа: при обходе свайпами диктор останавливается на
+     *  одном предложении дважды): adapter перерисовывает абзац на каждое
+     *  обновление места и подсветки, а `invalidateRoot` каждый раз сбрасывал
+     *  дерево виртуальных узлов — диктор терял узел и вставал на него заново.
+     *  Та же разметка (те же границы при той же длине текста) ничего не меняет:
+     *  дерево не трогаем, перерисовка проходит молча. */
     fun bindSentences(starts: IntArray, ends: IntArray) {
+        if (text.length == boundTextLength &&
+            this.starts.contentEquals(starts) && this.ends.contentEquals(ends)
+        ) {
+            return
+        }
         this.starts = starts
         this.ends = ends
+        boundTextLength = text.length
         helper.invalidateRoot()
+    }
+
+    /** Длина текста на момент последней раздачи границ: по ней видно, что текст
+     *  заменили, даже если число предложений совпало. */
+    private var boundTextLength = -1
+
+    /** Признак того, что уже нарисовано в этом представлении (12.12.2026).
+     *  Adapter не переставляет текст, если признак совпал: `setText` даже тем же
+     *  текстом заставляет диктора переспрашивать узел. */
+    internal var bindKey: String? = null
+
+    /** Есть ли в предложении [i] хоть одна буква или цифра: только такие узлы
+     *  отдаём диктору (12.12.2026). Предложение из одной точки — не текст. */
+    private fun hasWords(i: Int): Boolean {
+        if (i !in starts.indices || ends[i] <= starts[i]) return false
+        val from = starts[i].coerceIn(0, text.length)
+        val to = ends[i].coerceIn(from, text.length)
+        for (k in from until to) if (text[k].isLetterOrDigit()) return true
+        return false
     }
 
     /** Верх предложения внутри абзаца (для доводки прокрутки); -1 — не знаем
@@ -694,17 +743,6 @@ class ParagraphView @JvmOverloads constructor(
         val w = (width - totalPaddingLeft - totalPaddingRight).coerceAtLeast(1)
         val h = (paint.textSize * 1.4f).toInt().coerceAtLeast(1)
         return Rect(totalPaddingLeft, totalPaddingTop, totalPaddingLeft + w, totalPaddingTop + h)
-    }
-
-    /** Рамка предложения в координатах ЭКРАНА (30.10.2026). Диктор рисует рамку
-     *  по ним: внутриабзацные координаты после прокрутки ленты устаревают, а
-     *  экранные он переспрашивает вместе с положением строки. */
-    private fun boundsOfSentenceOnScreen(i: Int): Rect {
-        val r = boundsOfSentence(i)
-        val loc = IntArray(2)
-        getLocationOnScreen(loc)
-        r.offset(loc[0], loc[1])
-        return r
     }
 
     /** Диктор спрашивал границы, когда разметки ещё не было: после замера просим

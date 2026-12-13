@@ -34,6 +34,7 @@ import androidx.appcompat.app.AlertDialog
 import com.cuber.bookvoice.databinding.ActivityCatalogBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
+import java.util.Locale
 import java.net.URLEncoder
 import androidx.core.content.edit
 import androidx.core.net.toUri
@@ -1753,10 +1754,24 @@ class CatalogActivity(private val act: SectionActivity) {
             val dlKey = dlFmtKey()
             // msg4665: у книги ровно один формат — выбирать не из чего, берём его.
             // Иначе книга с одним PDF предлагала бы «Скачать FB2» и гнала в список.
-            val fmt = b.downloads.firstOrNull { it.ext == ".$dlKey" } ?: b.downloads.singleOrNull()
+            // 11.12.2026: если формат из настроек недоступен — пробовать другие
+            // текстовые форматы по очереди (epub, txt, docx, fb2, pdf). Так книга
+            // скачается автоматически даже когда автор раздал её разными файлами.
+            // 14.12.2026: выбор формата переехал в общую дверь
+            // [pickReadableFormat]. У неё нет «взять хоть что-нибудь»: mobi, rtf
+            // и doc скачивались и потом не открывались («формат не
+            // поддерживается»). Если читаемого формата нет — честно говорим об
+            // этом вместо кнопки скачивания.
+            val fmt = pickReadableFormat(b.downloads, ".$dlKey")
             val fmtLabel = fmt?.label ?: opdsFormatLabel(dlKey)
             if (b.downloads.isEmpty()) {
                 addReadableText(getString(R.string.catalog_no_formats))
+            } else if (fmt == null) {
+                Diag.log(act, "opds",
+                    "у книги «${b.title}» только нечитаемые форматы: ${unreadableFormatLabels(b.downloads)}")
+                addReadableText(
+                    getString(R.string.catalog_only_unreadable, unreadableFormatLabels(b.downloads))
+                )
             } else {
                 val primary = Button(act).apply {
                     text = getString(R.string.catalog_dl_with_fmt, fmtLabel)

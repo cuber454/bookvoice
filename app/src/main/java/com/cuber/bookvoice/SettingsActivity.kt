@@ -259,6 +259,11 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
     // Третье значение — включено ли по умолчанию (08.12.2026: «прочитано/
     // осталось» ушло с экрана в окно «Книга и место», галочка осталась).
     private val readerUi: List<Triple<Int, String, Boolean>> = listOf(
+        // 11.12.2026 (просьба Сержа: «как аудиокнига — без текста на экране»):
+        // первой строкой, потому что это решение обо всём экране, а не об
+        // отдельной кнопке. Снято — вместо ленты предложений строка о месте
+        // чтения, остальное (шапка, ползунок, нижний ряд) не меняется.
+        Triple(R.string.ui_text_title, MainActivity.KEY_UI_TEXT, true),
         Triple(R.string.ui_play_title, MainActivity.KEY_UI_PLAY, true),
         Triple(R.string.ui_voice_title, MainActivity.KEY_UI_VOICE, true),
         Triple(R.string.ui_slider_title, MainActivity.KEY_UI_SLIDER, true),
@@ -907,10 +912,12 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         // набора, перед строкой словаря (просьба Сержа 29.09.2026).
         content().addView(picker.replyBlock())
 
-        // Словарь произношения (27.09.2026) — строкой внизу звукового раздела, и
-        // та же строка стоит внизу панели «Голос» из книги (VoicePicker.dictRow):
-        // настройка одна, дверей две, и обе выглядят одинаково.
-        content().addView(picker.dictRow())
+        // 12.12.2026, просьба Сержа: «к словарю ставим одну дверь». В настройках
+        // строка словаря осталась ОДНА — в корне ([dictRootRow]); из раздела
+        // «Голос» дубль убран. Вторая (и последняя) дверь живёт там, где её и
+        // ждут, — внизу панели «Голос» из книги (VoicePicker.dictRow): неверно
+        // прочитанное слово слышно во время чтения, править его там же.
+        // Третьей двери не заводить.
     }
 
     /** Что набор спрашивает у Настроек (msg5618). Здесь всё пишется в общие

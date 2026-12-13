@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import androidx.core.content.edit
 
@@ -108,6 +109,48 @@ data class OpdsFormat(val label: String, val ext: String, val url: String)
 
 /** Переход на другой OPDS-раздел: «Все книги автора…» / «Все книги серии…». */
 data class OpdsRelated(val label: String, val url: String)
+
+/** Расширения, которые читалка действительно открывает (14.12.2026).
+ *  `.zip` — потому что архив с книгой внутри распаковывается при скачивании. */
+val OPDS_READABLE_EXTS = listOf(".fb2", ".epub", ".txt", ".pdf", ".docx", ".odt", ".html", ".zip")
+
+/** Откроет ли читалка файл с таким именем. Одна правда на скачивание и на
+ *  полку (14.12.2026). */
+fun readableFileName(name: String): Boolean {
+    val lower = name.lowercase(Locale.ROOT)
+    if (OPDS_READABLE_EXTS.any { lower.endsWith(it) }) return true
+    return lower.endsWith(".xml") || lower.endsWith(".htm") || lower.endsWith(".xhtml")
+}
+
+/** Лучший формат, который мы СМОЖЕМ открыть: сначала формат из настроек, дальше
+ *  по списку читаемых. null — читаемого формата каталог не дал.
+ *
+ *  Почему отдельная дверь (14.12.2026, жалоба Сержа «скачивается, а потом
+ *  говорит, что формат не поддерживается»): прежний выбор в конце отдавал ЛЮБОЙ
+ *  формат со ссылкой, в том числе mobi, rtf и doc. Книга честно скачивалась —
+ *  и тут же отказывалась открываться. Лучше сказать «каталог даёт только
+ *  нечитаемое», чем принести файл, который не открыть. */
+fun pickReadableFormat(downloads: List<OpdsFormat>, preferedExt: String): OpdsFormat? {
+    val want = preferedExt.lowercase(Locale.ROOT)
+    if (want in OPDS_READABLE_EXTS) {
+        downloads.firstOrNull {
+            it.url.isNotBlank() && it.ext.lowercase(Locale.ROOT) == want
+        }?.let { return it }
+    }
+    for (ext in OPDS_READABLE_EXTS) {
+        downloads.firstOrNull {
+            it.url.isNotBlank() && it.ext.lowercase(Locale.ROOT) == ext
+        }?.let { return it }
+    }
+    return null
+}
+
+/** Что каталог предлагает, но читать нельзя — для честного сообщения. */
+fun unreadableFormatLabels(downloads: List<OpdsFormat>): String =
+    downloads.filter { it.url.isNotBlank() }
+        .map { it.label.ifBlank { it.ext.ifBlank { "?" } } }
+        .distinct()
+        .joinToString(", ")
 
 /** Читаемые форматы каталога: ключ (он же хранится в настройке формата) — название.
  *  Из этого списка собирается выбор «формат для скачивания» в настройках, поэтому

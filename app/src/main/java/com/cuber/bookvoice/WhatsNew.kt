@@ -236,6 +236,17 @@ object WhatsNew {
             R.string.whats_new_259_4,
             R.string.whats_new_259_5,
         ),
+        // 0.9.2 (13.12.2026): обход диктором по элементам, архивы из каталогов,
+        // нечитаемые форматы, дубли серий, обложка в режиме без текста и одна
+        // дверь к словарю.
+        260 to listOf(
+            R.string.whats_new_260_1,
+            R.string.whats_new_260_2,
+            R.string.whats_new_260_3,
+            R.string.whats_new_260_4,
+            R.string.whats_new_260_5,
+            R.string.whats_new_260_6,
+        ),
     )
 
     private fun prefs(c: Context): SharedPreferences =
