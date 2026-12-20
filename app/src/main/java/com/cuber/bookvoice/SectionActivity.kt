@@ -134,6 +134,7 @@ abstract class SectionActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        live = java.lang.ref.WeakReference(this)
         val arrival = !shownOnce
         shownOnce = true
         resumeSection(arrival)
@@ -176,4 +177,16 @@ abstract class SectionActivity : AppCompatActivity() {
     /** Окно закрывается (полный выход из приложения) — страница снимает свои
      *  защиты. По умолчанию нечего снимать; полка и каталог переопределяют. */
     open fun disposeSection() {}
+
+    companion object {
+        /** Показанное сейчас окно-секция (полка, читалка, Настройки, каталог).
+         *  Нужно команде самопроверки `TEST.a11y` (16.12.2026): она выкладывает в
+         *  журнал, ЧТО именно слышит диктор на экране — текст, роль, состояние
+         *  тумблера и раскрытия. `uiautomator dump` пояснений и состояния
+         *  раскрытия не показывает вовсе, а на телефоне Сержа он под запретом.
+         *  Ссылка слабая: проверка не должна держать мёртвое окно. */
+        @Volatile
+        var live: java.lang.ref.WeakReference<SectionActivity>? = null
+            private set
+    }
 }

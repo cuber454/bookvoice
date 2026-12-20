@@ -140,7 +140,7 @@ object VoicePick {
     /** «Русский, 8 голосов» — сколько голосов внутри, чтобы вслепую было понятно,
      *  что ждёт за строкой языка. */
     fun langTitle(ctx: Context, code: String, count: Int): String {
-        val plural = ctx.resources.getQuantityString(R.plurals.voice_count, count, count)
+        val plural = ctx.qtyPlural(R.plurals.voice_count, count)
         return "${langLabel(code)}, $plural"
     }
 

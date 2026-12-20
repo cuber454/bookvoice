@@ -128,14 +128,11 @@ class ParagraphView @JvmOverloads constructor(
      *  говорим вовсе (см. [sentenceCount]). */
     private val paraLabel: CharSequence = context.getString(R.string.a11y_para_word)
 
-    /** «Названия строк в тексте» (29.09.2026): включённая настройка разрешает
-     *  называть абзацы и разделители, выключенная — молчать. Читаем из тех же
-     *  настроек, что читалка («reader», см. MainActivity.prefs), и на каждый
-     *  вопрос диктора, а не один раз: настройку можно переключить и вернуться в
-     *  открытую книгу. */
-    private val lineNamesOn: Boolean
-        get() = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
-            .getBoolean(MainActivity.KEY_LINE_NAMES, true)
+    /** Слова «Абзац» и «Разделитель» даются всегда. С 20.12.2026 (просьба Сержа)
+     *  настройка «Названия строк в тексте» из настроек убрана: выключенная, она
+     *  молча лишала человека ориентира при ходе по тексту свайпами, а включённой
+     *  она была у всех, кто её не трогал. Правка не косметика: узлы ниже меняют
+     *  подпись, поэтому проверено обходом диктора на книге со сборником. */
 
     /** Нажатие на предложение: индекс предложения внутри абзаца. */
     var onSentenceClick: ((Int) -> Unit)? = null
@@ -205,8 +202,8 @@ class ParagraphView @JvmOverloads constructor(
             // кусками сборника, и без неё пропадёт навигация.
             if (Roles.looksSeparator(node.text?.toString().orEmpty())) {
                 node.isHeading = true
-                if (lineNamesOn) node.contentDescription = sepLabel
-            } else if (i == firstSentence() && sentenceCount() > 1 && lineNamesOn) {
+                node.contentDescription = sepLabel
+            } else if (i == firstSentence() && sentenceCount() > 1) {
                 // 28.09.2026 (просьба Сержа): у первого предложения абзаца
                 // называем тип — «Абзац». Так при обходе текста свайпами слышно,
                 // где начинается новый кусок, ровно как слышно «Заголовок» у
@@ -429,6 +426,11 @@ class ParagraphView @JvmOverloads constructor(
     private var downX = 0f
     private var downY = 0f
 
+    // Линт советует переопределить performClick: здесь это делает super — View при
+    // ACTION_UP сам зовёт performClick, а куда именно ткнули (какое предложение)
+    // считаем по сохранённым координатам. Жесты диктора по виртуальным узлам
+    // разбирает ExploreByTouchHelper.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

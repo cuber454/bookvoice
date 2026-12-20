@@ -57,6 +57,11 @@ import androidx.core.net.toUri
  * приложение; на верхней границе (корень памяти или край папки книг) работает
  * обычное поведение полки.
  */
+// Подсказка линта про notifyDataSetChanged отключена для класса намеренно: здесь
+// список — содержимое ОДНОЙ папки, и при входе в неё меняются все строки разом
+// (в том числе их число). Диффом сравнивать нечего: сравнивать старый список
+// файлов с новым дороже, чем перечитать карточки.
+@android.annotation.SuppressLint("NotifyDataSetChanged")
 class FileBrowser(
     private val act: SectionActivity,
     private val lib: LibraryActivity,
@@ -377,9 +382,9 @@ class FileBrowser(
                     val name = folderDisplayName(key)
                     list.showStatus(
                         "Папка «$name», " +
-                            act.resources.getQuantityString(R.plurals.files_subdirs, dirsN, dirsN) +
+                            act.qtyPlural(R.plurals.files_subdirs, dirsN) +
                             ", " +
-                            act.resources.getQuantityString(R.plurals.files_n, filesCnt, filesCnt),
+                            act.qtyPlural(R.plurals.files_n, filesCnt),
                     )
                 }
                 applyFocus(focus, fDir)
@@ -431,7 +436,7 @@ class FileBrowser(
                 }
                 budget -= res.visited
                 val text = if (res.over || res.count > COUNT_CAP) act.getString(R.string.files_many)
-                else act.resources.getQuantityString(R.plurals.files_n, res.count, res.count)
+                else act.qtyPlural(R.plurals.files_n, res.count)
                 updates.add(idx to text)
             }
             act.runOnUiThread {
@@ -1044,7 +1049,7 @@ class FileBrowser(
                 if (act.isFinishing || act.isDestroyed) return@runOnUiThread
                 val sb = StringBuilder(act.getString(R.string.files_add_done_head))
                     .append(' ')
-                    .append(act.resources.getQuantityString(R.plurals.files_added, added, added))
+                    .append(act.qtyPlural(R.plurals.files_added, added))
                 if (already > 0) {
                     sb.append(". ").append(act.getString(R.string.files_add_already_were, already))
                 }

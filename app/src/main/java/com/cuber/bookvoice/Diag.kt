@@ -24,7 +24,7 @@ object Diag {
      *  телефона, по которому так и не удалось решить, есть ли в той сборке защита
      *  от «движок отвечает „готово“, не сказав ни слова»). Менять при КАЖДОЙ
      *  сборке, которую отправляем людям. */
-    const val BUILD = "357"
+    const val BUILD = "372"
 
     /** Порог, после которого журнал обрезаем, и сколько хвоста оставляем.
      *
@@ -40,9 +40,15 @@ object Diag {
     private const val MAX_BYTES = 1_200_000L
     private const val KEEP_BYTES = 600_000
 
-    /** Потолок длины одной строки: в журнале попадаются простыни (например,
+    /** Потолок длины ОДНОЙ СТРОКИ: в журнале попадаются простыни (например,
      *  «shelf: строка «…»» на 325 знаков), а для разбора хватает начала. */
     private const val MAX_LINE = 220
+
+    /** Сколько СТРОК держим в одной записи журнала (19.12.2026). Нужен потолок
+     *  именно по строкам: стек падения — это сорок строк, и обрезать его целиком
+     *  до одного знака нельзя, иначе в присланном журнале остаётся слово «CRASH»
+     *  без единой причины. Лишние строки помечаем словом, а не молчим. */
+    private const val MAX_LINES = 40
 
     private val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
@@ -91,8 +97,24 @@ object Diag {
 
     private fun write(f: File, tag: String, msg: String) {
         try {
-            var line = "[${fmt.format(Date())}] $tag: $msg"
-            if (line.length > MAX_LINE) line = line.take(MAX_LINE) + "…"
+            // 19.12.2026: прежняя обрезка считала знаки ВСЕЙ записи, а запись о
+            // падении многострочная — шапка «падение в потоке ...» плюс стек.
+            // 220 знаков съедались шапкой, и тестер присылал журнал, где из
+            // падения видна только первая буква стека. Теперь потолок на каждую
+            // строку, а всего строк — MAX_LINES: тип исключения и его первые
+            // кадры доходят до журнала всегда.
+            val parts = msg.split('\n')
+            val sb = StringBuilder("[${fmt.format(Date())}] $tag: ")
+            for (i in parts.indices) {
+                if (i == MAX_LINES) {
+                    sb.append('\n').append("... ещё ").append(parts.size - i).append(" строк не помещается")
+                    break
+                }
+                if (i > 0) sb.append('\n')
+                val l = parts[i]
+                if (l.length > MAX_LINE) sb.append(l.take(MAX_LINE)).append('\u2026') else sb.append(l)
+            }
+            val line = sb.toString()
             FileOutputStream(f, true).use { it.write((line + "\n").toByteArray(Charsets.UTF_8)) }
             if (f.length() > MAX_BYTES) trim(f)
             // Зеркало для самопроверки (см. [mirrorToLogcat]): та же строка, только

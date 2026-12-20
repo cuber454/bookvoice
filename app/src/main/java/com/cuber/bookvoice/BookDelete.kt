@@ -129,9 +129,15 @@ internal object BookDelete {
         // снимание переписывало весь файл: при обрыве между ними полка оставалась
         // в промежуточном состоянии.
         val twins = ArrayList<String>()
-        if (path != null) {
-            BookStore.all(context).forEach { r ->
-                if (r.uri != rec.uri && diskPathOf(r.uri, tp) == path) twins.add(r.uri)
+        tp?.let { tree ->
+            // Близнецы ищутся по ИНДЕКСУ «путь → адреса», а не перебором всего
+            // реестра на каждую снимаемую книгу (19.12.2026, замер на 2296 книгах
+            // при выбранной папке): прежний обход — это 2296 × 5018 вызовов
+            // diskPathOf, ~11,5 млн склеек ключа и ~1,4 ГБ мусора за одну операцию,
+            // 19,7 секунды главной нитки («Skipped 1179 кадров») и почти верный
+            // «App isn't responding» на слабом телефоне.
+            if (path != null) {
+                pathIndex(context, tree)?.get(path)?.forEach { if (it != rec.uri) twins.add(it) }
             }
         }
         val removed = BookStore.removeAll(context, twins + rec.uri)
@@ -144,6 +150,10 @@ internal object BookDelete {
         // устройствами не едет — оставляем метку удаления, по ней книга уйдёт с
         // полки второго устройства. Синхронизация выключена — метка не ставится.
         SyncStore.recordDelete(context, rec)
+        // 16.12.2026 (просьба Сержа): полка запоминает, что книгу убрали, чтобы
+        // докачка серии не вернула прочитанное молча. Пишется и при «убрать с
+        // полки», и при удалении с файлом — разница в признаке файла.
+        RemovedLog.add(context, rec, withFiles)
         // msg3081+: разобранный кэш книги больше не нужен — книги на полке нет
         // (при withFiles = false файл остаётся, но запись тоже уходит).
         removed.forEach { runCatching { BookCache.remove(context, it.uri.toUri()) } }
@@ -156,7 +166,9 @@ internal object BookDelete {
         // Прятать от скана можно только то, что осталось НАМЕРЕННО: скан нашёл бы
         // файл заново — и по своему адресу, и по адресу убранного близнеца.
         if (!withFiles) {
-            (twins + rec.uri).forEach { hideFromScan(context, it) }
+            // Метку ставим ОДНИМ разом (18.12.2026): на каждой книге отдельная
+            // перезапись всего файла настроек.
+            hideManyFromScan(context, twins + rec.uri)
             if (path != null) hidePathFromScan(context, path)
         }
         return Outcome(removed = true, fileGone = deleted || fileWasMissing, fileWasMissing = fileWasMissing)
@@ -243,10 +255,68 @@ internal object BookDelete {
      *  файл остаётся в папке — без скрытия скан вернул бы его строкой. */
     @Synchronized
     fun hideFromScan(context: Context, uriStr: String) {
+        if (deferDepth > 0) {
+            pendingHidden.add(uriStr)
+            return
+        }
+        hideManyFromScan(context, listOf(uriStr))
+    }
+
+    /** Спрять от авто-скана СРАЗУ несколько адресов (18.12.2026, жалоба тестера
+     *  «полка падает» на пяти тысячах книг). Прежний поштучный вызов на каждую
+     *  склеенную запись перечитывал множество и ПЕРЕПИСЫВАЛ весь файл настроек:
+     *  при сотнях дублей это сотни записей на главной нитке, а при тысячах —
+     *  гарантированный «App isn't responding». Одна правка prefs вместо N. */
+    @Synchronized
+    fun hideManyFromScan(context: Context, uris: Collection<String>): Int {
+        if (uris.isEmpty()) return 0
+        if (deferDepth > 0) {
+            // Внутри пачки (см. [batch]): метки копятся и уходят в настройки одним
+            // разом. Иначе «очистить вкладку» на сотнях книг — это сотни перезаписей
+            // файла настроек на главной нитке (19.12.2026).
+            val before = pendingHidden.size
+            pendingHidden.addAll(uris)
+            return pendingHidden.size - before
+        }
         val p = prefs(context)
-        val set = (p.getStringSet(KEY_HIDDEN, null) ?: emptySet()).toMutableSet()
-        if (set.add(uriStr)) {
+        val cur = p.getStringSet(KEY_HIDDEN, null) ?: emptySet()
+        val set = cur.toMutableSet()
+        var added = 0
+        for (u in uris) if (set.add(u)) added++
+        if (added > 0) {
             p.edit { putStringSet(KEY_HIDDEN, set) }
+        }
+        return added
+    }
+
+    /** Счётчик вложенности пачки и накопленные метки скрытия: адреса и пути. */
+    private var deferDepth = 0
+    private val pendingHidden = LinkedHashSet<String>()
+    private val pendingPaths = LinkedHashSet<String>()
+
+    /** Удаление пачкой: реестр, метки скана и память убранного пишутся ОДИН раз на
+     *  весь цикл (19.12.2026, замер на 5008 записях: «убрать серию» из 67 книг делала
+     *  67 перезаписей настроек и 67 открытий журнала, откуда «Skipped 88 frames» при
+     *  одном сохранении реестра). Вложения работают: счётчик, а не флаг. */
+    fun <T> batch(context: Context, block: () -> T): T {
+        synchronized(this) { deferDepth++ }
+        try {
+            return block()
+        } finally {
+            val flush = synchronized(this) {
+                deferDepth--
+                pathIdx = null
+                pathIdxFrom = null
+                if (deferDepth > 0) null
+                else (
+                    ArrayList(pendingHidden).also { pendingHidden.clear() } to
+                        ArrayList(pendingPaths).also { pendingPaths.clear() }
+                    )
+            }
+            if (flush != null) {
+                if (flush.first.isNotEmpty()) hideManyFromScan(context, flush.first)
+                if (flush.second.isNotEmpty()) hideManyPathsFromScan(context, flush.second)
+            }
         }
     }
 
@@ -278,9 +348,27 @@ internal object BookDelete {
      *  другим (content://-документ вместо удалённой file://-записи). */
     @Synchronized
     private fun hidePathFromScan(context: Context, path: String) {
+        if (deferDepth > 0) {
+            // Внутри пачки (см. [batch]) путь копится вместе с адресами (19.12.2026,
+            // замер на 5012 книгах при выбранной папке): прежний поштучный вызов на
+            // КАЖДУЮ книгу читал множество с копированием и переписывал весь файл
+            // настроек, раздувшийся до 2 МБ, — 20 секунд главной нитки там, где без
+            // папки было 1,8 мс на книгу.
+            pendingPaths.add(path)
+            return
+        }
+        hideManyPathsFromScan(context, listOf(path))
+    }
+
+    /** То же самое пачкой: одна правка настроек на всё множество путей. */
+    @Synchronized
+    private fun hideManyPathsFromScan(context: Context, paths: Collection<String>) {
+        if (paths.isEmpty()) return
         val p = prefs(context)
         val set = (p.getStringSet(KEY_HIDDEN_PATHS, null) ?: emptySet()).toMutableSet()
-        if (set.add(path)) {
+        var added = 0
+        for (s in paths) if (set.add(s)) added++
+        if (added > 0) {
             p.edit { putStringSet(KEY_HIDDEN_PATHS, set) }
         }
     }
@@ -453,22 +541,116 @@ internal object BookDelete {
         return removed
     }
 
+    /** Кэш сопоставления выбранной папки (19.12.2026, замер на «очистить вкладку» из
+     *  2643 книг): [book] зовёт это на КАЖДУЮ снимаемую запись, а внутри — чтение
+     *  настроек, проверка «Доступа ко всем файлам» и `resolveDir`, то есть пара
+     *  запросов в system_server на книгу. Кэшируем и отрицательный ответ (папки нет,
+     *  доступа нет — это тоже ответ), иначе на телефоне без полного доступа те же
+     *  тысячи обращений остаются.
+     *
+     *  Десять секунд, а не вечно: за это окно человек не успевает выбрать другую
+     *  папку и вернуться удалять, а сама смена адреса сбрасывает кэш по несовпадению
+     *  строки дерева. Отказ «файл стереть не вышло» от такой страховки не меняется:
+     *  он перепроверяется на месте. */
+    private const val TREE_CACHE_MS = 10_000L
+    private var treeCacheKey: String? = null
+    private var treeCacheAt = 0L
+    private var treeCache: TreePaths? = null
+    private var treeCached = false
+
     @Synchronized
     fun treeResolver(context: Context): TreePaths? {
-        val treeStr = prefs(context).getString(LibraryActivity.KEY_TREE, null) ?: return null
+        val treeStr = prefs(context).getString(LibraryActivity.KEY_TREE, null)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (treeCached && treeCacheKey == treeStr && now - treeCacheAt < TREE_CACHE_MS) {
+            return treeCache
+        }
+        val resolved = runCatching { resolveTree(context, treeStr) }.getOrNull()
+        treeCacheKey = treeStr
+        treeCacheAt = now
+        treeCache = resolved
+        treeCached = true
+        return resolved
+    }
+
+    private fun resolveTree(context: Context, treeStr: String?): TreePaths? {
+        if (treeStr == null) return null
         if (!AllFiles.granted(context)) return null
         val tree = runCatching { treeStr.toUri() }.getOrNull() ?: return null
         val dir = AllFiles.resolveDir(context, tree) ?: return null
+        // Папка обязана СУЩЕСТВОВАТЬ (19.12.2026, проверка на эмуляторе): человек
+        // переставил настройку на несуществующий каталог, `resolveDir` его всё равно
+        // вернул, журнал сказал «папка сопоставлена» — и потратил 2,6 с на
+        // канонизацию путей по несуществующей папке. Два противоречивых утверждения
+        // в одном логе сбивают с толку при разборе чужой жалобы.
+        if (!dir.isDirectory) return null
         val docId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull()
             ?: return null
         return TreePaths(dir, docId)
     }
 
+    // Кэш ответов [diskPathOf]: адрес книги → путь на диске. Пустая строка значит
+    // «это не путь нашей папки» (null в ConcurrentHashMap хранить нельзя).
+    private val diskPathCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private const val DISK_PATH_MAX = 20000
+
+    /** Индекс «путь на диске → адреса записей этого пути» (см. [pathIndex]):
+     *  [pathIdxRoot] — папка, для которой он построен, [pathIdxFrom] — список
+     *  реестра вне пачки. Живёт до конца пачки удаления. */
+    private var pathIdx: HashMap<String, MutableList<String>>? = null
+    private var pathIdxFrom: List<BookRecord>? = null
+    private var pathIdxRoot: String? = null
+
+    /** Один проход по полке: путь на диске → адреса записей этого пути. Нужен для
+     *  поиска близнецов без перебора реестра на каждую снимаемую книгу
+     *  (см. [book]).
+     *  Внутри пачки индекс живёт до её конца: сверять его по ссылке на список
+     *  реестра было бы то же квадратичное перебирание, потому что каждое снятие
+     *  книги отдаёт BookStore НОВЫМ списком. Устаревший адрес в списке близнецов
+     *  безопасен — BookStore.removeAll его просто не найдёт. Вне пачки индекс
+     *  протухает вместе со списком реестра. */
+    private fun pathIndex(context: Context, tp: TreePaths): Map<String, List<String>>? {
+        val all = BookStore.all(context)
+        val root = tp.dir.absolutePath
+        val cached = pathIdx
+        if (cached != null && pathIdxRoot == root &&
+            (deferDepth > 0 || pathIdxFrom === all)
+        ) {
+            return cached
+        }
+        val idx = HashMap<String, MutableList<String>>(all.size)
+        for (r in all) {
+            val p = diskPathOf(r.uri, tp) ?: continue
+            idx.getOrPut(p) { ArrayList() }.add(r.uri)
+        }
+        pathIdx = idx
+        pathIdxFrom = all
+        pathIdxRoot = root
+        return idx
+    }
+
     /** Реальный путь файла на диске по uri записи, если файл лежит в выбранной
      *  папке: file:// — путь как есть; content://-документ дерева — дерево +
      *  относительный путь документа. Чужой uri (не наша папка, сторонний
-     *  провайдер) — null, такой файл сравнить с другими нельзя. */
+     *  провайдер) — null, такой файл сравнить с другими нельзя.
+     *
+     *  Ответ запоминается (18.12.2026, жалоба тестера на долгую загрузку
+     *  библиотеки): `canonicalPath` — это настоящий запрос к файловой системе, а
+     *  полка спрашивает путь каждой записи при КАЖДОМ своём показе (склейка
+     *  дублей одного файла). Две тысячи записей — две тысячи системных вызовов на
+     *  ровном месте. Путь от адреса книги не меняется, поэтому кэш держим в
+     *  памяти процесса. Ключ — адрес плюс выбранная папка: сменят папку, старые
+     *  ответы не подойдут. */
     fun diskPathOf(uriStr: String, tp: TreePaths): String? {
+        val cacheKey = tp.dir.absolutePath + "\u0001" + uriStr
+        diskPathCache[cacheKey]?.let { return it.ifEmpty { null } }
+        val resolved = resolveDiskPath(uriStr, tp) ?: ""
+        if (diskPathCache.size >= DISK_PATH_MAX) diskPathCache.clear()
+        diskPathCache[cacheKey] = resolved
+        return resolved.ifEmpty { null }
+    }
+
+    private fun resolveDiskPath(uriStr: String, tp: TreePaths): String? {
         val uri = runCatching { uriStr.toUri() }.getOrNull() ?: return null
         return try {
             when (uri.scheme) {

@@ -122,7 +122,43 @@ internal object ReaderEngine {
             if (field == v) return
             field = v
             runCatching { DayRead.note(ctx, v) }
+            // 18.12.2026 (жалоба тестеров): слежение за маршрутом звука привязано к
+            // ЧТЕНИЮ, а не к окну. Прежний слушатель навешивался в onStart окна и
+            // снимался в onStop, поэтому чтение без окна — экран погас, вышли из
+            // читалки, книга продолжает читать — оставалось без паузы при отключении
+            // наушников вовсе. См. [HeadsetWatch].
+            if (v) HeadsetWatch.start(ctx) { reason -> routeLost(reason) }
+            else HeadsetWatch.stop(ctx)
         }
+
+    /** Звук ушёл из гарнитуры (см. [HeadsetWatch]). #99: чтение встаёт, сам человек
+     *  его не продолжает — когда вернёт наушники, решит он сам. Галочка
+     *  «Останавливать чтение, когда отключаются наушники» проверяется ЗДЕСЬ, а не при
+     *  навешивании слушателя: снятая посреди чтения действует сразу, и в журнале
+     *  остаётся строка, почему не встало. */
+    private fun routeLost(reason: String) {
+        if (!playing) {
+            Diag.log(ctx, "route", "пауза не нужна — чтение и так стоит ($reason)")
+            return
+        }
+        if (!prefs.getBoolean(MainActivity.KEY_PAUSE_HEADSET, true)) {
+            Diag.log(ctx, "route", "галочка «Останавливать чтение, если отключил наушники» снята — читаю дальше ($reason)")
+            return
+        }
+        Diag.log(ctx, "route", "чтение встаёт: $reason")
+        // keepFocus=true: гарнитуру могут включить обратно через секунду, и тогда
+        // следующий «волшебный тап» должен прийти к нам, а не ушло чужому плееру.
+        pausePlayback(keepFocus = true)
+    }
+
+    /** ПРОВЕРКА КОМАНДОЙ (18.12.2026): пройти тот же путь, что при настоящей потере
+     *  гарнитуры, не дожидаясь живой остановки bluetooth. Нужно потому, что на
+     *  эмуляторе bluetooth-аудио нет, а проверить хочется именно НАШУ часть:
+     *  слушатель навешен, галочка учтена, чтение встаёт. Команда ничего не меняет в
+     *  настройках и книг не касается. */
+    internal fun testRouteLost() {
+        routeLost("проверка командой самопроверки: притворяюсь, что гарнитура отключилась")
+    }
 
     /** 19.10.2026 (просьба Сержа): «при выборе голоса этим голосом зачитать
      *  последнюю единицу текста». Взведён — звучит РОВНО одна фраза с текущего
@@ -290,9 +326,6 @@ internal object ReaderEngine {
     var wasReadingAtCallStart = false
     var lastTransientPauseAt = 0L
 
-    // #99: пауза при отключении наушников (ACTION_AUDIO_BECOMING_NOISY).
-    private var noisyRegistered = false
-
     private var phoneListening = false
 
     var currentUri: String? = null
@@ -361,14 +394,6 @@ internal object ReaderEngine {
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {}
-        }
-    }
-
-    /** #99: наушники отключились (звук ушёл бы в динамик) — ставим чтение на
-     *  паузу. Сами не продолжаем: пользователь сам решает, когда вернуться. */
-    private val noisyReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (playing) pausePlayback(keepFocus = true)
         }
     }
 
@@ -457,7 +482,8 @@ internal object ReaderEngine {
         // Служебное «книга прочитана» может ждать своей секунды или звучать —
         // закрытие читалки гасит и её, вместе с её фокусом и будильником.
         cancelEndAnnounce()
-        unregisterNoisyReceiver()
+        // 18.12.2026: слушателя маршрута снимать не нужно — `playing = false` ниже
+        // сам гасит [HeadsetWatch] (см. сеттер [playing]).
         unregisterPhoneListener()
         host = null
         pausedByFocusLoss = false
@@ -485,16 +511,19 @@ internal object ReaderEngine {
         rewindFloor = null
     }
 
-    /** Окно читалки снова на экране (MainActivity.onStart): вешаем слушателей
-     *  звонков/наушников. Сами по себе они не трогают чтение. */
+    /** Окно читалки снова на экране (MainActivity.onStart): вешаем слушателя
+     *  звонков. Сами по себе они не трогают чтение.
+     *
+     *  18.12.2026: слушателя наушников здесь больше НЕТ. Он висел на окне, и в
+     *  чтении без окна — экран погас, вышли из читалки, книга продолжает читать —
+     *  отключение гарнитуры вообще ничего не останавливало. Теперь слежение живёт
+     *  столько, сколько идёт чтение (см. сеттер [playing] и [HeadsetWatch]). */
     fun onWindowStart() {
-        registerNoisyReceiver()
         registerPhoneListener()
     }
 
     /** Окно ушло с экрана (MainActivity.onStop). */
     fun onWindowStop() {
-        unregisterNoisyReceiver()
         unregisterPhoneListener()
     }
 
@@ -986,13 +1015,19 @@ internal object ReaderEngine {
      *  («Стр. 14» у PDF); числа там берём из названия книги, как учил разбор
      *  30.10.2026 («пишет глава восьмая, а в книге пятая»). [withSentence]
      *  добавляет « · предложение K» — решает настройка [PlaceLine].
-     *  08.12.2026 (просьба Сержа «чтобы влезало»): [withPercent] дописывает в
-     *  конец « · N%» — экранная строка теперь ВМЕСТО строки «прочитано/осталось»,
-     *  а [titleLimit] режет название главы для одной строки (окно и озвучка
-     *  прыжка зовут без лимита — там полное название нужнее). */
+     *  16.12.2026 (просьба Сержа про дубль процента): общий процент в конце строки
+     *  убран — он и так слышен с ползунка перемотки, из строки времени и из записи
+     *  книги, а в строке места человек спрашивает про КОНЕЦ ГЛАВЫ. [percent]
+     *  выбирает форму: [PERCENT_NONE] — без процента, [PERCENT_CHAPTER] — «19%
+     *  главы», [PERCENT_BOOK] — прежний общий. [ofTotal] пишет «предложение 43 из
+     *  222» — третья форма настройки [PlaceLine].
+     *  08.12.2026 (просьба Сержа «чтобы влезало»): [titleLimit] режет название главы
+     *  для одной строки (окно и озвучка прыжка зовут без лимита — там полное
+     *  название нужнее). */
     fun chapterPlaceLine(
         withSentence: Boolean = true,
-        withPercent: Boolean = false,
+        percent: Int = PERCENT_NONE,
+        ofTotal: Boolean = false,
         titleLimit: Int = PLACE_TITLE_LIMIT,
     ): String {
         val bk = book ?: return ""
@@ -1010,20 +1045,42 @@ internal object ReaderEngine {
         }
         val parts = ArrayList<String>()
         parts.add(head)
-        if (withSentence) {
-            val cur = ch?.sentences
-            if (cur != null && cur.isNotEmpty()) {
-                // 12.11.2026, просьба Сержа: «вернуть в статус прочитанного, чтобы
-                // предложение тоже показывало, сколько прочитано — глава 5,
-                // предложение 185». Пишем СЛОВОМ и БЕЗ «из N»: человеку нужен счётчик
-                // прочитанного, а не дробь (дробь «271 из 614» он в 30.10 просил
-                // убрать).
-                parts.add("предложение ${sentenceIdx.coerceIn(0, cur.size - 1) + 1}")
-            }
+        val cur = ch?.sentences
+        val size = cur?.size ?: 0
+        if (withSentence && size > 0) {
+            val n = sentenceIdx.coerceIn(0, size - 1) + 1
+            // 12.11.2026, просьба Сержа: «предложение 185» — СЛОВОМ и без дроби,
+            // это счётчик прочитанного. 16.12.2026: добавлена форма «43 из 222» —
+            // второе число говорит ещё и о размере главы, а не только о номере.
+            parts.add(
+                if (ofTotal && size > 1) ctx.getString(R.string.place_sentence_of, n, size)
+                else "предложение $n"
+            )
         }
-        if (withPercent) parts.add("${readPercentNow()}%")
+        when (percent) {
+            // Книга из одной главы (TXT, FB2 без заголовков): процент главы и есть
+            // процент книги. Печатать его — вернуть тот дубль, от которого уходим.
+            PERCENT_CHAPTER -> if (bk.chapters.size > 1 && size > 1) {
+                parts.add(ctx.getString(R.string.place_pct_chapter, chapterPercentNow()))
+            }
+            PERCENT_BOOK -> parts.add("${readPercentNow()}%")
+        }
         return parts.joinToString(" · ")
     }
+
+    /** Сколько процентов пройдено ВНУТРИ текущей главы (16.12.2026): первое
+     *  предложение — 0, последнее — 100, чтобы в конце главы не висело «99%». */
+    private fun chapterPercentNow(): Int {
+        val ch = book?.chapters?.getOrNull(chapterIdx) ?: return 0
+        val n = ch.sentences.size
+        if (n <= 1) return 100
+        return sentenceIdx.coerceIn(0, n - 1) * 100 / (n - 1)
+    }
+
+    /** Формы процента в строке места (см. [chapterPlaceLine], 16.12.2026). */
+    const val PERCENT_NONE = 0
+    const val PERCENT_CHAPTER = 1
+    const val PERCENT_BOOK = 2
 
     /** Предел длины названия в строке места: длинное название и на слух долго, и
      *  в строку не влезает. */
@@ -3714,21 +3771,6 @@ internal object ReaderEngine {
         phoneListening = false
         inCall = false
         wasReadingAtCallStart = false
-    }
-
-    private fun registerNoisyReceiver() {
-        if (noisyRegistered || !prefs.getBoolean(MainActivity.KEY_PAUSE_HEADSET, true)) return
-        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-        runCatching {
-            ContextCompat.registerReceiver(ctx, noisyReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            noisyRegistered = true
-        }
-    }
-
-    private fun unregisterNoisyReceiver() {
-        if (!noisyRegistered) return
-        runCatching { ctx.unregisterReceiver(noisyReceiver) }
-        noisyRegistered = false
     }
 
     // ---------------- Навигация (общий путь goTo) ----------------

@@ -34,6 +34,7 @@ import androidx.core.view.doOnAttach
 import androidx.core.view.doOnDetach
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.cuber.bookvoice.databinding.ActivityLibraryBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
@@ -73,9 +74,10 @@ class LibraryActivity(private val act: SectionActivity) {
         act.getString(resId, *formatArgs)
 
     /** Склонение по числу книг (msg5947): «1 книга / 2 книги / 5 книг». Первый
-     *  аргумент подстановки — само число, дальше идут остальные (%2$s и т.д.). */
+     *  аргумент подстановки — само число, дальше идут остальные (%2$s и т.д.).
+     *  Через [qtyPlural]: опечатка в ресурсной строке не должна ронять полку. */
     private fun plurals(resId: Int, count: Int, vararg formatArgs: Any): String =
-        act.resources.getQuantityString(resId, count, count, *formatArgs)
+        act.qtyPlural(resId, count, *formatArgs)
 
     private fun getDrawable(id: Int): Drawable? = AppCompatResources.getDrawable(act, id)
     private fun runOnUiThread(block: () -> Unit) = act.runOnUiThread(block)
@@ -174,18 +176,360 @@ class LibraryActivity(private val act: SectionActivity) {
     // зовутся уже после attachBaseContext.
     private val adapter by lazy {
         BookAdapter(
-            rowText = { rec -> rowText(rec) },
+            rowText = { rec, number -> rowText(rec, number) },
             onBookClick = { rec -> openReader(rec) },
             onBookLongClick = { rec -> showBookMenu(rec) },
             // Карточка-сетка: говорим название и автора — то, что видно на карточке.
-            cardText = { rec -> cardText(rec) },
+            cardText = { rec, number -> cardText(rec, number) },
             covers = covers,
             // Цифра прочитанного в углу обложки (только для глаз).
             progress = { rec -> coverPercent(rec) },
             // msg7003: те же поступки, что в меню долгого нажатия, — в меню
             // TalkBack, пункт «Действия». Кто не может удержать палец, добирается сюда.
             rowActions = { rec -> bookRowActions(rec) },
+            // ——— сворачиваемые серии (16.12.2026, просьба Сержа) ———
+            headerText = { h -> seriesHeaderText(h) },
+            onHeaderToggle = { h, want -> toggleSeries(h, want) },
+            onHeaderLongClick = { h -> showSeriesMenu(h) },
+            headerActions = { h -> seriesRowActions(h) },
+            labelOpen = { getString(R.string.series_open_all_short) },
+            labelClose = { getString(R.string.series_close_all_short) },
         )
+    }
+
+    /** Собирать ли серии в сворачиваемые группы (16.12.2026). Галочка живёт в
+     *  настройках («Библиотека и скачанные»), включена по умолчанию: группировка
+     *  меняет порядок показа, и человеку должно быть куда вернуться одним касанием,
+     *  если ей не понравилось. */
+    private fun seriesGrouping(): Boolean =
+        prefs.getBoolean(KEY_LIB_SERIES_GROUPS, true)
+
+    /** Последний список книг, отданный полке — по нему пересобираем строки при
+     *  разворачивании серии, НЕ прогоняя заново склейку дублей и скан (тяжело и
+     *  ни к чему: книг на экране не прибавилось). */
+    private var lastSorted: List<BookRecord> = emptyList()
+    /** Какой вид списка сейчас на экране: группы или плоский — по нему видно, что
+     *  галочку в настройках переключили, пока полка стояла за окном. */
+    private var renderedGrouping = false
+
+    /** Строки, которые сейчас на полке (книги и заголовки серий) — ТОТ ЖЕ список,
+     *  что отдан адаптеру в [rebuildShelf], поэтому индекс элемента равен позиции в
+     *  `RecyclerView`. Держится ради одного вопроса: в какой серии стоит фокус
+     *  диктора, когда человек нажимает «назад» (20.12.2026, просьба Сержа). */
+    private var shelfRows: List<ShelfItem> = emptyList()
+    /** Сколько строк-диагностики ещё можно написать в журнал на ЭТУ сборку полки
+     *  (18.12.2026, жалоба тестера на 5000 книгах): см. [progressText]. Счётчик
+     *  обнуляется в [rebuildShelf], поэтому на маленькой полке пишутся все строки,
+     *  а на огромной — только первые, и прокрутка списка не упирается в диск. */
+    private var rowLogLeft = ROW_LOG_BUDGET
+    /** Ключи групп с последней пересборки полки (18.12.2026). «Развернуть все»
+     *  обязан писать ровно те же ключи, по которым группа собирается: с 17.12
+     *  ключом может быть адрес ленты серии, и тогда прежний подсчёт «автор + имя»
+     *  дал бы молчаливое «развернул не то». Источник один — [shelfDerivedData],
+     *  там же, где собираются строки. */
+    private val lastGroupKeys: Map<BookRecord, String> get() = shelfDerivedData().keys
+
+    /** Всё, что полка считает по сериям, — ОДИН раз, а не на каждый вопрос
+     *  (18.12.2026, жалоба тестера: «после обновления библиотека грузится
+     *  дольше», записей у него около двух тысяч).
+     *
+     *  Замер по этой жалобе показал, что сборка групп стоила ~980 мс на показ
+     *  полки: ключи пересчитывались пять раз подряд (`countOf` для журнала,
+     *  `groupKeys`, `seriesTotals` и `readingSeries`, каждый со своим обходом
+     *  реестра, и сама сборка строк), а меню серии зовало `groupKeyOf` для каждой
+     *  книги — то есть пересчитывало полку заново на каждую строку.
+     *
+     *  Кэш держим на сам список записей: [BookStore] после любой правки реестра
+     *  отдаёт НОВЫЙ объект списка, поэтому сверка по ссылке (`===`) замечает и
+     *  добавление книги, и склейку дублей, и удаление. Второй признак — папка
+     *  книг: по ней путь книги отличает серию от папки автора, и её смена в
+     *  настройках тоже обязана сбросить счёт. */
+    private var shelfDerived: ShelfGroups.Derived? = null
+    private var shelfDerivedFrom: List<BookRecord>? = null
+    private var shelfDerivedRoot: String? = null
+
+    /** Результат трёх склеек дублей последнего ПОКАЗА полки (18.12.2026, см.
+     *  [refresh]): на неизменённом реестре они дают ровно тот же список, а стоят
+     *  полный проход по всем записям плюс канонические пути файлов. */
+    private var shelfMerged: List<BookRecord>? = null
+    private var shelfMergedFrom: List<BookRecord>? = null
+
+    private fun shelfDerivedData(): ShelfGroups.Derived {
+        val all = BookStore.all(act)
+        val root = booksRootForGroups()
+        shelfDerived?.let {
+            if (shelfDerivedFrom === all && shelfDerivedRoot == root) return it
+        }
+        val t = SystemClock.elapsedRealtime()
+        val d = ShelfGroups.derive(all, root)
+        // Строка в журнале нужна, чтобы по присланному логу видеть: полка
+        // пересчитывается редко (возврат из книги с новой записью), а не на
+        // каждом тапе, и сколько это стоит.
+        Diag.log(
+            act, "shelf",
+            "серии пересчитаны: записей ${all.size}, групп ${d.totals.size} " +
+                "за ${SystemClock.elapsedRealtime() - t} мс",
+        )
+        shelfDerived = d
+        shelfDerivedFrom = all
+        shelfDerivedRoot = root
+        return d
+    }
+
+    /** Что написано в заголовке серии: название и подстрока «автор · 4 книги ·
+     *  читаю книгу 2». Счёт — по текущему списку (вкладка «Читаю» показывает
+     *  только начатые книги, и число обязано совпадать с тем, что человек найдёт
+     *  внутри). */
+    private fun seriesHeaderText(h: ShelfItem.Header): Pair<String, String> {
+        val parts = ArrayList<String>()
+        h.author?.let { parts.add(it) }
+        parts.add(plurals(R.plurals.series_books, h.count))
+        // Раз на этой вкладке видно меньше, чем живёт в серии, — говорим и полное
+        // число: иначе «2 книги» на «Новых» расходится с тремя на полке.
+        if (h.totalAll > h.count) {
+            parts.add(
+                "всего " + plurals(R.plurals.series_books, h.totalAll)
+            )
+        }
+        val reading = h.readingNumber
+        if (reading != null) parts.add(getString(R.string.series_head_reading, reading))
+        else parts.add(getString(R.string.series_head_none))
+        return h.name to parts.joinToString(" · ")
+    }
+
+    /** Развернуть или свернуть серию. Состояние запоминается: возврат из читалки
+     *  и следующее открытие полки должны показать список так, как человек его
+     *  оставил. */
+    private fun toggleSeries(h: ShelfItem.Header, want: Boolean) {
+        if (want == h.expanded) return
+        ShelfGroups.setExpanded(prefs, h.key, want)
+        rebuildShelf()
+        Vibra.confirm(act)
+        val count = plurals(R.plurals.series_books, h.count)
+        binding.bookList.showStatus(
+            getString(if (want) R.string.series_open_said else R.string.series_close_said, count)
+        )
+        Diag.log(act, "shelf", "серия «${h.name}»: ${if (want) "развернута" else "свернута"}, $count")
+    }
+
+    /** Действия заголовка в меню TalkBack «Действия» — те же, что в долгом нажатии. */
+    private fun seriesRowActions(h: ShelfItem.Header): List<Pair<String, () -> Unit>> = listOf(
+        getString(if (h.expanded) R.string.series_close_all_one else R.string.series_open_all_one)
+            to { toggleSeries(h, !h.expanded) },
+        getString(R.string.series_open_all) to { setAllSeriesExpanded(true) },
+        getString(R.string.series_close_all) to { setAllSeriesExpanded(false) },
+    ) + seriesFillActions(h) + listOf(
+        getString(R.string.series_remove_all) to { confirmSeries(h, withFiles = false) },
+        getString(R.string.series_delete_files) to { confirmSeries(h, withFiles = true) },
+    )
+
+    /** Два пункта про недостающее и один про память журнала: Dangerous-действия
+     *  остаются последними, поэтому они вставляются до удаления. */
+    private fun seriesFillActions(h: ShelfItem.Header): List<Pair<String, () -> Unit>> {
+        val out = ArrayList<Pair<String, () -> Unit>>()
+        val feed = seriesFeed(h)
+        if (feed != null) {
+            out.add(getString(R.string.series_refill) to { refillSeries(h.name, feed) })
+        } else {
+            out.add(getString(R.string.series_find_catalog) to { findSeriesInCatalog(h.name) })
+        }
+        if (seriesReadCount(h) > 0) {
+            out.add(getString(R.string.series_forget_read) to { forgetSeriesRead(h) })
+        }
+        return out
+    }
+
+    /** Ключ группы одной записи — ТОТ ЖЕ, что строит полка (со слиянием анонимных
+     *  книг). Свои `keyFor` здесь запрещены: удаление и докачка обязаны брать ровно
+     *  те книги, что показал заголовок. Спрашивается из готового пересчёта, а не
+     *  новым обходом реестра (18.12.2026, жалоба на долгую загрузку полки). */
+    private fun groupKeyOf(rec: BookRecord): String? = shelfDerivedData().keys[rec]
+
+    /** Лента серии, если книгу качали из неё пачкой (16.12.2026). Иначе null — и
+     *  полка предлагает найти серию в каталоге руками. Берётся из кэша
+     *  [shelfFeedOf], а не новым перебором реестра: меню заголовка строится на
+     *  КАЖДУЮ привязанную строку списка (см. там же про причину). */
+    private fun seriesFeed(h: ShelfItem.Header): String? = shelfFeedOf(h.key)
+
+    /** Сколько книг этой серии журнал помнит как «читал и убрал». */
+    private fun seriesReadCount(h: ShelfItem.Header): Int =
+        RemovedLog.readOfSeries(act, h.name).size
+
+    /** Ленты серий по ключу группы — ОДИН проход по реестру, а не по одному на
+     *  каждую строку экрана (18.12.2026, жалоба тестера «полка падает» на пяти
+     *  тысячах книг). Прежний `seriesFeed` и `seriesBookAction` перебирали ВЕСЬ
+     *  реестр прямо из привязки строки (`headerActions`/`rowActions` зовутся в
+     *  onBindViewHolder): на полке из 5000 книг это 5000 поисков по 5000 записей
+     *  на каждый круг прокрутки, то есть главный поток выключался на секунды и
+     *  диктор не успевал ответить системе. Кэш живёт, пока живёт тот же
+     *  [ShelfGroups.Derived]: реестр изменился — пересчитаем заново. */
+    private var shelfFeeds: Map<String, String>? = null
+    private var shelfFeedsFrom: ShelfGroups.Derived? = null
+
+    private fun shelfFeedOf(key: String?): String? {
+        if (key == null) return null
+        val d = shelfDerivedData()
+        shelfFeeds?.let { if (shelfFeedsFrom === d) return it[key] }
+        val map = HashMap<String, String>()
+        for (r in BookStore.all(act)) {
+            val feed = r.seriesFeed
+            if (feed.isNullOrBlank()) continue
+            val k = d.keys[r] ?: continue
+            if (!map.containsKey(k)) map[k] = feed
+        }
+        shelfFeeds = map
+        shelfFeedsFrom = d
+        return map[key]
+    }
+
+    /** Докачать недостающие: та же пачка, что и из каталога, но со снятием того,
+     *  что человек уже читал и убрал ([RemovedLog]) — иначе докачка молча вернула
+     *  бы прочитанное на полку. */
+    private fun refillSeries(name: String, feed: String) {
+        DownloadService.startBatch(act, feed, name, "series", skipRead = true)
+        binding.bookList.showStatus(getString(R.string.series_refill_started, name))
+        Diag.log(act, "shelf", "серия «$name»: докачка с ленты $feed")
+    }
+
+    /** Серии в записях нет (книгу добавили файлом или скачали по одной): идём
+     *  искать в каталог, и каталог сам введёт имя серии в поиск. */
+    private fun findSeriesInCatalog(name: String) {
+        Diag.log(act, "shelf", "серия «$name»: лента не известна, открываем поиск в каталоге")
+        startActivity(
+            Intent(act, CatalogWindowActivity::class.java)
+                .putExtra(CatalogActivity.EXTRA_SERIES_QUERY, name)
+        )
+    }
+
+    /** Забыть, что книги этой серии читались: чтобы докачка снова их предложила. */
+    private fun forgetSeriesRead(h: ShelfItem.Header) {
+        val n = seriesReadCount(h)
+        RemovedLog.forgetSeries(act, h.name)
+        binding.bookList.showStatus(getString(R.string.series_forgotten, n))
+        Diag.log(act, "shelf", "серия «${h.name}»: память убранного очищена, записей $n")
+    }
+
+    /** Развернуть или свернуть СРАЗУ ВСЕ серии — нужно, когда человек хочет
+     *  обойти полку целиком, а не тыкать в каждую группу. */
+    private fun setAllSeriesExpanded(on: Boolean) {
+        // Те же ключи, по которым полка собрала группы (см. lastGroupKeys).
+        val keys = lastGroupKeys.values.filter { it != ShelfGroups.KEY_NONE }.toSet()
+        prefs.edit {
+            putStringSet(ShelfGroups.KEY_EXPANDED, if (on) keys else emptySet())
+        }
+        rebuildShelf()
+        binding.bookList.showStatus(
+            getString(if (on) R.string.series_all_opened else R.string.series_all_closed)
+        )
+    }
+
+    /** Путь папки книг — нужен, чтобы не спутать саму папку книг с папкой серии. */
+    private fun booksRootForGroups(): String? =
+        prefs.getString(LibraryActivity.KEY_TREE, null)?.let { lastSegmentOf(it) }
+
+    private fun lastSegmentOf(tree: String): String? = runCatching {
+        tree.toUri().lastPathSegment?.split('/')?.lastOrNull()
+    }.getOrNull()
+
+    /** Долгое нажатие на заголовке серии. Список строится из тех же действий, что и
+     *  меню TalkBack «Действия» ([seriesRowActions]) — расходиться им нельзя, это то
+     *  же правило, что у меню книги (msg7003). */
+    private fun showSeriesMenu(h: ShelfItem.Header) {
+        val acts = seriesRowActions(h)
+        MaterialAlertDialogBuilder(act)
+            .setTitle(getString(R.string.series_menu_title, h.name))
+            .setItems(acts.map { it.first }.toTypedArray()) { _, which ->
+                acts.getOrNull(which)?.second?.invoke()
+            }
+            .show()
+    }
+
+    /** Подтверждение на всю серию сразу: окно говорит ЧИСЛО книг, потому что
+     *  удалять молча семь файлов нельзя, а семь отдельных подтверждений — шум.
+     *
+     *  16.12.2026 (жалоба Сержа «удалило две книги, а читаемую нет»): группа
+     *  считается по текущему списку, и на вкладке «Новые» в неё попадают только
+     *  новые книги — начатая лежит на «Читаю» и в группу этой вкладки не входит.
+     *  Раньше окно молча убирало только показанные, и это выглядело как поломка.
+     *  Теперь окно знает размер всей серии: основное действие убирает серию
+     *  целиком, «Только эти» — лишь показанные на этой вкладке. */
+    private fun confirmSeries(h: ShelfItem.Header, withFiles: Boolean) {
+        val here = plurals(R.plurals.series_books, h.count)
+        val more = h.totalAll > h.count
+        val whole = plurals(R.plurals.series_books, h.totalAll)
+        val base = getString(
+            if (withFiles) R.string.series_delete_ask else R.string.series_remove_ask,
+            h.name, here,
+        )
+        val msg = if (more) base + "\n" + getString(R.string.series_ask_more, whole) else base
+        val builder = MaterialAlertDialogBuilder(act)
+            .setTitle(if (withFiles) R.string.series_delete_title else R.string.series_remove_title)
+            .setMessage(msg)
+            .setPositiveButton(if (withFiles) R.string.book_delete_yes else R.string.unshelf_yes) { _, _ ->
+                removeSeries(h, withFiles, wholeSeries = true)
+            }
+            .setNegativeButton(getString(R.string.dialog_cancel), null)
+        if (more) {
+            builder.setNeutralButton(getString(R.string.series_ask_here, here)) { _, _ ->
+                removeSeries(h, withFiles, wholeSeries = false)
+            }
+        }
+        builder.show()
+    }
+
+    /** Убрать (или удалить с файлами) книги серии. Каждая идёт тем же путём, что и
+     *  из меню отдельной строки, — чтобы запись, место чтения, метка для
+     *  синхронизации и чистка пустых папок не разошлись. [wholeSeries] — брать всю
+     *  серию по полке целиком, а не только показанные на этой вкладке. Полку
+     *  пересобираем один раз в конце. */
+    private fun removeSeries(h: ShelfItem.Header, withFiles: Boolean, wholeSeries: Boolean) {
+        val targets: List<BookRecord> = if (wholeSeries) {
+            BookStore.all(act).filter { groupKeyOf(it) == h.key }
+        } else {
+            h.books.map { it.rec }
+        }
+        // Читалку закрываем только если её книга уходит с полки: иначе окно висит
+        // над книгой, которой больше нет, а «Открыть книгу» зовёт удалённый файл.
+        val open = ReaderEngine.currentUri
+        if (open != null && targets.any { it.uri == open }) {
+            ReaderEngine.close()
+            Diag.log(act, "shelf", "серия «${h.name}»: читалка закрыта, её книга уходит с полки")
+        }
+        var removed = 0
+        var files = 0
+        var failed: String? = null
+        // Весь цикл — пачкой (18.12.2026, жалоба тестера «полка падает» на 5000
+        // книгах): раньше каждая снятая книга перезаписывала ВЕСЬ `library.json`.
+        // Замер на эмуляторе: 240 мс на книгу, серия из 68 книг вешала главную
+        // нитку на ~16 с — это и есть «падение» с «App isn't responding» после
+        // «удалить серию». Файлы на диске и метки — по-прежнему по одной книге,
+        // меняется только частота обращения к реестру, к настройкам скана и к памяти
+        // убранного: по одному разу на пачку (см. [shelfBatch]).
+        shelfBatch {
+            for (rec in targets) {
+                val o = runCatching { removeBook(rec, withFiles) }.getOrNull()
+                if (o == null || !o.removed) {
+                    failed = failed ?: rec.displayTitle
+                    continue
+                }
+                removed++
+                if (o.fileGone) files++
+            }
+        }
+        Diag.log(
+            act, "shelf",
+            "серия «${h.name}»: ${if (withFiles) "удалено" else "убрано с полки"} книг $removed из ${targets.size}" +
+                (if (files > 0) ", файлов $files" else "") +
+                (failed?.let { ", не вышло с «$it»" } ?: "")
+        )
+        if (removed == 0) {
+            Vibra.error(act)
+            toast(getString(R.string.series_remove_failed))
+        } else {
+            Vibra.confirm(act)
+            toast(getString(R.string.series_deleted_done, removed, files))
+        }
+        refresh()
     }
 
     /** Действия строки книги для меню TalkBack, пункт «Действия» (0.4.83, msg7003):
@@ -194,7 +538,7 @@ class LibraryActivity(private val act: SectionActivity) {
      *  «Информация о книге» первой. */
     private fun bookRowActions(rec: BookRecord): List<Pair<String, () -> Unit>> {
         val finished = rec.status == BookRecord.STATUS_FINISHED
-        return listOf(
+        val head = listOf(
             getString(R.string.library_menu_info) to { showBookInfo(rec) },
             getString(R.string.library_menu_share) to { shareBook(rec) },
             getString(if (rec.favorite) R.string.library_menu_unfav else R.string.library_menu_fav)
@@ -202,11 +546,31 @@ class LibraryActivity(private val act: SectionActivity) {
             getString(R.string.library_menu_rename) to { renameBook(rec) },
             getString(if (finished) R.string.library_menu_unfinish else R.string.library_menu_finish)
                 to { toggleFinished(rec, finished) },
+        )
+        // 17.12.2026 (Серж: «скачал одну книгу серии — пункта докачать не было»):
+        // пока в серии одна книга, заголовка группы нет, и точка входа обязана жить
+        // на самой книге. Опасные пункты остаются последними.
+        return head + seriesBookAction(rec) + listOf(
             // 23.11.2026, просьба Сержа: «можно добавить пункт — из библиотеки
             // убрать». Перед «Удалить» — чтобы опасное осталось последним.
             getString(R.string.library_menu_unshelve) to { confirmUnshelve(rec) },
             getString(R.string.library_menu_delete) to { confirmDelete(rec) },
         )
+    }
+
+    /** Пункт про серию в меню ОДНОЙ книги: докачать, если знаем ленту, или найти
+     *  серию в каталоге, если книга пришла файлом и ленту не помнит. Ленту берём из
+     *  кэша [shelfFeedOf] — меню строится на каждую привязанную строку полки, и
+     *  прежний перебор всего реестра внутри неё на пяти тысячах книг вешал главный
+     *  поток прямо во время прокрутки (18.12.2026, жалоба тестера). */
+    private fun seriesBookAction(rec: BookRecord): List<Pair<String, () -> Unit>> {
+        val name = Series.nameOf(rec, booksRootForGroups()) ?: return emptyList()
+        val feed = rec.seriesFeed?.takeIf { it.isNotBlank() } ?: shelfFeedOf(groupKeyOf(rec))
+        return if (feed != null) {
+            listOf(getString(R.string.series_book_refill, name) to { refillSeries(name, feed) })
+        } else {
+            listOf(getString(R.string.series_book_find, name) to { findSeriesInCatalog(name) })
+        }
     }
 
     // 19.11.2026 (просьба Сержа): вкладка «Файлы» — менеджер папок, живёт в
@@ -807,6 +1171,10 @@ class LibraryActivity(private val act: SectionActivity) {
      *  нельзя скрыть» в Настройках отключается вместе с полкой. */
     fun dispose() {
         if (act.isFinishing) activeFilterMode = FILTER_ALL
+        // Запись реестра ушла на свою нитку (см. [BookStore.flush]): при выходе
+        // окно дожидается, чтобы последняя правка — место чтения, снятая книга —
+        // точно легла на диск, а не осталась в памяти умирающего процесса.
+        BookStore.flush(act)
     }
 
     /** msg1367: «назад» в корне вкладки «Библиотека» сворачивает приложение на
@@ -824,8 +1192,91 @@ class LibraryActivity(private val act: SectionActivity) {
         // уровень выше и НЕ сворачивает приложение. На верхней границе
         // (корень памяти / край папки книг) — обычное поведение полки.
         if (filterMode == FILTER_FILES && browser.onBack()) return true
+        // 20.12.2026 (просьба Сержа): «развернул серию, хожу по ней, нажимаю назад —
+        // библиотека не должна выходить из приложения, пусть сворачивается текущая
+        // серия, в которой фокус». Первый «назад» сворачивает РАЗВЁРНУТУЮ серию под
+        // фокусом; когда сворачивать нечего (фокус вне серий или серии уже смяты),
+        // работает прежнее правило — свернуть приложение.
+        if (collapseFocusedSeries()) return true
         act.rootBack()
         return true
+    }
+
+    /** Позиция строки, на которой стоит фокус диктора. Если фокус не пойман (диктор
+     *  выключен, или он стоит на панели фильтров) — берём первую полностью видимую
+     *  строку: человек почти всегда слушает именно её. */
+    private fun focusedRowPosition(): Int {
+        val list = binding.bookList
+        for (i in 0 until list.childCount) {
+            val child = list.getChildAt(i) ?: continue
+            val pos = list.getChildAdapterPosition(child)
+            if (pos == RecyclerView.NO_POSITION) continue
+            if (child.isAccessibilityFocused || hasAccessibilityFocusedChild(child)) return pos
+        }
+        val lm = list.layoutManager as? LinearLayoutManager ?: return RecyclerView.NO_POSITION
+        val first = lm.findFirstCompletelyVisibleItemPosition()
+        return if (first != RecyclerView.NO_POSITION) first else lm.findFirstVisibleItemPosition()
+    }
+
+    /** Фокус диктора мог встать НЕ на саму строку, а на текст или кнопку внутри неё:
+     *  поднимаемся от ячейки, а не ищем по всему экрану. Обход короткий — глубина
+     *  строки полки несколько вьюхов. */
+    private fun hasAccessibilityFocusedChild(v: View): Boolean {
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) {
+                val c = v.getChildAt(i)
+                if (c.isAccessibilityFocused || hasAccessibilityFocusedChild(c)) return true
+            }
+        }
+        return false
+    }
+
+    /** Свернуть серию, в которой стоит фокус. Возвращает false, если сворачивать
+     *  нечего — тогда «назад» идёт по прежнему пути. */
+    private fun collapseFocusedSeries(): Boolean {
+        if (!renderedGrouping) return false
+        val rows = shelfRows
+        val pos = focusedRowPosition()
+        if (pos == RecyclerView.NO_POSITION || pos >= rows.size) return false
+        var at = -1
+        for (i in pos downTo 0) {
+            if (rows[i] is ShelfItem.Header) {
+                at = i
+                break
+            }
+        }
+        if (at < 0) return false
+        val h = rows[at] as? ShelfItem.Header ?: return false
+        if (!h.expanded) return false
+        Diag.log(
+            act, "shelf",
+            "«назад»: фокус на строке $pos, сворачиваю серию «${h.name}» " +
+                "(книг ${h.count}, шагов от заголовка ${pos - at})",
+        )
+        toggleSeries(h, want = false)
+        // Фокус — на заголовок свернутой серии: после пересборки списка строки
+        // уезжают, и без переноса диктор проваливался бы в начало полки (то же
+        // правило, что у возврата из книги — см. focusReadBook).
+        focusRowAfterCollapse(at)
+        return true
+    }
+
+    /** Перенести фокус на строку [pos] (заголовок серии) после сворачивания.
+     *  Ряд может оказаться за краком экрана — сначала подводим список к нему.
+     *  Перенос через [TabNav.a11yFocusBook]: тот же путь, что возвращает курсор
+     *  на полку после выхода из читалки (он обрывает речь и пишет, куда сел). */
+    private fun focusRowAfterCollapse(pos: Int) {
+        val list = binding.bookList
+        (list.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(pos, 0)
+            ?: list.scrollToPosition(pos)
+        list.postDelayed({
+            val v = list.findViewHolderForAdapterPosition(pos)?.itemView
+            if (v == null) {
+                Diag.log(act, "focus", "«назад»: строку $pos после сворачивания не нашёл — фокус не перенесён")
+            } else {
+                TabNav.a11yFocusBook(v)
+            }
+        }, 350)
     }
 
     /** Последняя книга открывается автоматически, только если файл ещё на
@@ -1020,6 +1471,11 @@ class LibraryActivity(private val act: SectionActivity) {
      *  Считаем жест по скорости и смещению, как в читалке: `dx` больше 60 точек,
      *  по горизонтали дальше, чем по вертикали, скорость больше 300 точек в
      *  секунду. Вертикальные двухпальцевые свайпы (прокрутка полки) не трогаем. */
+    // Подсказка линта про performClick отключена намеренно: этот слушатель ловит
+    // только боковой жест и во всех прочих случаях отдаёт событие наружу
+    // возвращаемым false, поэтому касание доходит до штатной обработки строки и
+    // кнопок, и нажатие происходит само. Звать performClick вручную — удвоить его.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     private fun attachFilterSwipes() {
         var velocityTracker: VelocityTracker? = null
         binding.root.doOnAttach { root ->
@@ -1228,33 +1684,92 @@ class LibraryActivity(private val act: SectionActivity) {
         // msg2713/2717: у каждой вкладки-фильтра своя сортировка — перечитываем
         // её под актуальный фильтр при каждой пересборке полки.
         sortMode = LibraryActivity.tabSort(prefs, filterMode)
+        // 18.12.2026 (жалоба тестера «библиотека грузится дольше», у него много
+        // скачанных книг): замер по частям — склейка дублей, сортировка, сборка
+        // строк. Без этих чисел жалоба на скорость неразличима: тормозить может и
+        // реестр, и группы серий, и обновление списка.
+        val rMerge = SystemClock.elapsedRealtime()
         // msg1333/1336: при каждом показе полки склеиваем старые дубли одной
         // скачанной книги (две записи с одним sourceUrl — оригинал и копия
         // «… (1)»). BookStore уже убрал проигравшие записи, здесь чистим их
         // файлы на диске, чтобы авто-скан папки не вернул копию отдельной
         // строкой. Новые дубли не появятся: каталог узнаёт скачанное по sourceUrl.
-        val (_, dupUris) = BookStore.mergeSourceDuplicates(act)
-        if (dupUris.isNotEmpty()) {
-            dupUris.forEach { removeDupFile(it) }
-            Diag.log(act, "lib", "склеены дубли скачанных книг: ${dupUris.size}")
-        }
-        // msg4348: две записи с ОДНИМ названием — на слух это одна книга, и
-        // какую из двух строк он откроет, то место и всплывёт: у каждой свой
-        // прогресс. Отсюда жалоба «книга не запоминает место». Файлы на диске не
-        // трогаем — убираем лишнюю запись и прячем её адрес от авто-скана.
-        val (all1, titleDupUris) = BookStore.mergeSameTitleCopies(act)
-        if (titleDupUris.isNotEmpty()) {
-            titleDupUris.forEach {
-                hideFromScan(it)
-                Diag.log(act, "lib", "склеена вторая строка той же книги (файл не тронут): $it")
+        //
+        // 18.12.2026 (жалоба тестера «полка падает» на 5000 книгах). Три склейки
+        // ниже — это полный проход по реестру, а `mergeSameFileCopies` ещё и
+        // канонические пути (запрос к файловой системе на каждую запись), и
+        // стирание файлов. Звали их на КАЖДЫЙ показ полки: переключение вкладки,
+        // возврат из читалки, снятие галочки. На пяти тысячах записей — лишние
+        // 0,3-2 с главной нитки на ровном месте, когда реестр не менялся вовсе.
+        // Ключ — тот же, что у [shelfDerivedData]: [BookStore] после любой правки
+        // отдаёт НОВЫЙ объект списка, поэтому сверка по ссылке надёжна.
+        val registry = BookStore.all(act)
+        val tReg = SystemClock.elapsedRealtime()
+        val merged = shelfMerged
+        val all: List<BookRecord> = if (merged != null && shelfMergedFrom === registry) {
+            merged
+        } else BookStore.batch(act) {
+            // Пакетный режим (см. [BookStore.batch]): иначе каждая из склеек ниже
+            // перетирает весь `library.json` — на 5000 записях это 4 МБ за раз, а
+            // за один показ полки таких записей было две (замер 18.12.2026:
+            // 278 мс + 199 мс на главной нитке).
+            val (_, dupUris) = BookStore.mergeSourceDuplicates(act)
+            val tSrc = SystemClock.elapsedRealtime()
+            if (dupUris.isNotEmpty()) {
+                // Файлы дублей снимаем по одному (это дело диска), а метку «не
+                // возвращать при скане» — ОДНИМ разом, и в журнал — ОДНОЙ строкой.
+                val gone = dupUris.filter { deleteDupFile(it) }
+                if (gone.isNotEmpty()) hideManyFromScan(gone)
+                Diag.log(
+                    act, "lib",
+                    "склеены дубли скачанных книг: ${dupUris.size}, файлов стёрто ${gone.size}",
+                )
             }
+            val tDel = SystemClock.elapsedRealtime()
+            // msg4348: две записи с ОДНИМ названием — на слух это одна книга, и
+            // какую из двух строк он откроет, то место и всплывёт: у каждой свой
+            // прогресс. Отсюда жалоба «книга не запоминает место». Файлы на диске не
+            // трогаем — убираем лишнюю запись и прячем её адрес от авто-скана.
+            val (all1, titleDupUris) = BookStore.mergeSameTitleCopies(act)
+            val tTitle = SystemClock.elapsedRealtime()
+            if (titleDupUris.isNotEmpty()) {
+                // Одна запись меток и ОДНА строка журнала на всю пачку: прежде на
+                // каждый склеенный дубль уходили перезапись всего файла настроек и
+                // открытие файла журнала — при сотнях таких записей полка висела
+                // столько секунд, что система поднимала «App isn't responding».
+                hideManyFromScan(titleDupUris)
+                val sample = titleDupUris.take(3).joinToString(", ") { uriTail(it) }
+                Diag.log(
+                    act, "lib",
+                    "склеена вторая строка той же книги (файл не тронут): " +
+                        "${titleDupUris.size} шт.$sample",
+                )
+            }
+            val tHide = SystemClock.elapsedRealtime()
+            // msg1345/1346: sourceUrl-склейка не видит пару «скачано в папку (file://)
+            // + авто-скан той же папки (content://)» — у скана sourceUrl нет. Если
+            // папку удалось сопоставить с реальным путём, склеиваем и такие: один
+            // файл на диске = одна запись, сохраняем с прогрессом чтения.
+            val resolver = treeResolver()
+            val done = if (resolver != null) mergeSameFileCopies(resolver) else all1
+            // Разбивка по стадиям (18.12.2026, жалоба тестера на 5000 книгах): без
+            // неё «склейка дублей 1392 мс» — это догадка, а не диагноз. Тут видно,
+            // сколько стоит разбор адресов и канонизация путей (`по файлу`), сколько
+            // — сравнение названий (`по названию`), сколько — стирание файлов и
+            // метки, и сколько — сохранение всего реестра после снятия дублей.
+            Diag.log(
+                act, "lib",
+                "склейка дублей по стадиям: записей ${registry.size} " +
+                    "по ссылке ${tSrc - tReg} мс (файлов ${tDel - tSrc} мс), " +
+                    "по названию ${tTitle - tDel} мс (метки ${tHide - tTitle} мс), " +
+                    "по файлу ${SystemClock.elapsedRealtime() - tHide} мс, " +
+                    "папка ${if (resolver != null) "сопоставлена" else "не читается"}}",
+            )
+            shelfMergedFrom = done
+            shelfMerged = done
+            done
         }
-        // msg1345/1346: sourceUrl-склейка не видит пару «скачано в папку (file://)
-        // + авто-скан той же папки (content://)» — у скана sourceUrl нет. Если
-        // папку удалось сопоставить с реальным путём, склеиваем и такие: один
-        // файл на диске = одна запись, сохраняем с прогрессом чтения.
-        val resolver = treeResolver()
-        val all = if (resolver != null) mergeSameFileCopies(resolver) else all1
+        val rSort = SystemClock.elapsedRealtime()
         // Фильтр по статусу (msg643): «Все» — без фильтра, конкретный статус —
         // только книги с ним; «Избранное» (msg2555) — по флагу favorite, книги
         // любого статуса. Сортировка применяется уже к отфильтрованному списку.
@@ -1266,19 +1781,32 @@ class LibraryActivity(private val act: SectionActivity) {
         // msg2713/2717: сортировка у каждой вкладки своя и гибкая — шесть режимов
         // с умным вторичным порядком внутри (см. sortBooks).
         val sorted = sortBooks(shown, sortMode)
+        lastSorted = sorted
+        val rSorted = SystemClock.elapsedRealtime()
         // 24.10.2026: в журнал — чем на самом деле отсортирована полка. Серж:
         // «она всё равно стоит второй, хотя я её читаю» — по этой строке видно,
         // какая вкладка открыта, какая у неё сортировка и что легло первым.
         // Без неё приходилось угадывать по экрану.
+        // 18.12.2026: сколько серий стало заголовками, пишет следующая строка
+        // («полка собрана») — по готовым строкам экрана. Прежний подсчёт
+        // `ShelfGroups.countOf` считал группы по-старому («автор + имя», без ленты)
+        // и врал: на замере он сказал «серий 480», а на экране их 175 — плюс один
+        // полный обход реестра на пустое место.
         Diag.log(
             act, "shelf",
             "полка: вкладка $filterMode, сортировка $sortMode, книг ${sorted.size}; " +
-                "первая «${sorted.firstOrNull()?.displayTitle ?: "—"}»",
+                "первая «${sorted.firstOrNull()?.displayTitle ?: "—"}»; " +
+                "склейка дублей ${rSort - rMerge} мс, сортировка ${rSorted - rSort} мс",
         )
-        adapter.submit(sorted)
+        rebuildShelf()
         // Полка построена на этом экземпляре — L1b может не трогать её при
         // возврате из ридера (msg1585: свежий экран без refresh остался бы пустым).
         shelfReady = true
+        // Реестр пришлось спасать из повреждённого файла (см. [BookStore.load]):
+        // говорим один раз и сразу гасим флаг. Без этой строки человек видит
+        // полку короче, чем оставил, и решает, что книги удалились, — ровно та
+        // жалоба, по которой потом нечем разбираться (19.12.2026).
+        BookStore.takeRecoveryNote(act)?.let { toast(it) }
         // Текущий список — по нему возврат фокуса на открывавшуюся книгу (msg1468).
         shownRecords = sorted
         val empty = sorted.isEmpty()
@@ -1318,32 +1846,95 @@ class LibraryActivity(private val act: SectionActivity) {
         else getString(R.string.continue_last_with, target.displayTitle)
     }
 
-    private fun rowText(rec: BookRecord): String {
+    /** Режим «только серии» (галочка в меню «⋮», помнится глобально). */
+    private fun onlySeries(): Boolean = prefs.getBoolean(KEY_LIB_ONLY_SERIES, false)
+
+    /** Пересобрать строки полки из уже готового списка книг (16.12.2026).
+     *  Зовётся и после `refresh`, и после разворачивания серии: во втором случае
+     *  заново склеивать дубли и сканировать папку незачем — книг не изменилось,
+     *  изменилось только, какие группы развернуты.
+     *  [shownRecords] остаётся списком КНИГ: по нему полка возвращает фокус на
+     *  открытую книгу, и путать его с элементами экрана нельзя.
+     *  18.12.2026: ключи, имена и номера серии берутся из [shelfDerivedData] —
+     *  одного просчёта на показ, а не пяти подряд, как было в 0.9.4. */
+    private fun rebuildShelf() {
+        val t0 = SystemClock.elapsedRealtime()
+        // Диагностика строк — с нового бюджета (см. [ROW_LOG_BUDGET]).
+        rowLogLeft = ROW_LOG_BUDGET
+        val only = onlySeries()
+        val groups = seriesGrouping() || only
+        renderedGrouping = groups
+        // Один и тот же набор ключей для трёх мест: сборка строк, счёт «всего N» и
+        // удаление/докачка всей серии. Разойдутся — полка начнёт показывать одно,
+        // а удалять другое (17.12.2026).
+        val d = shelfDerivedData()
+        val tKeys = SystemClock.elapsedRealtime()
+        val expanded = ShelfGroups.expanded(prefs)
+        val items = when {
+            // «Только серии»: одна строка на каждую серию плюс группа «Без серии»
+            // в конце — так ни одна книга не исчезает со списка (16.12.2026).
+            only -> ShelfGroups.buildOnlySeries(
+                lastSorted,
+                expanded,
+                getString(R.string.series_none_group),
+                d,
+            )
+            groups -> ShelfGroups.build(lastSorted, expanded, d)
+            else -> lastSorted.map { ShelfItem.Book(it, null) }
+        }
+        val tBuild = SystemClock.elapsedRealtime()
+        adapter.submit(items)
+        // Тот же список, что отдан адаптеру: индекс совпадает с позицией в списке,
+        // и «назад» может по фокусу найти серию (20.12.2026, просьба Сержа).
+        shelfRows = items
+        // 18.12.2026 (жалоба тестера: «после обновления библиотека грузится
+        // дольше», книг у него много): в журнал — сколько стоила каждая часть
+        // сборки полки. Без этих чисел жалоба на скорость неразличима: «тормозит»
+        // может быть и реестр, и склейка дублей, и группы серий, и DiffUtil.
+        // `ключи серий` здесь почти всегда 0 мс: пересчёт берётся из кэша и
+        // случается только когда реестр правда изменился.
+        Diag.log(
+            act, "shelf",
+            "полка собрана: записей ${BookStore.all(act).size}, книг на вкладке " +
+                "${lastSorted.size}, строк на экране ${items.size}, серий " +
+                "${items.count { it is ShelfItem.Header }}; " +
+                "ключи серий ${tKeys - t0} мс, сборка строк ${tBuild - tKeys} мс, " +
+                "обновление списка ${SystemClock.elapsedRealtime() - tBuild} мс",
+        )
+    }
+
+    private fun rowText(rec: BookRecord, number: String? = null): String {
         val meta = ArrayList<String>()
         rec.author?.takeIf { it.isNotBlank() }?.let { meta.add(it) }
-        // msg6042: в сортировке по сериям показываем серию — иначе порядок на слух
-        // ничем не объяснён (почему эти книги стоят рядом). В остальных режимах
-        // строку не удлиняем.
-        if (sortMode == SORT_SERIES) seriesRowText(rec)?.let { meta.add(it) }
+        // 16.12.2026: серия показывается при ЛЮБОЙ сортировке — раньше строка
+        // «Серия: …, книга 2» появлялась только в режиме «по сериям», и в
+        // обычном алфавитном списке книги серии выглядели случайным набором.
+        // Внутри развернутой группы ([number] задан) серию не повторяем: её уже
+        // сказал заголовок, а номер книги стоит в начале строки.
+        if (number == null) seriesRowText(rec)?.let { meta.add(it) }
         // Статус — только в «Все»: в отфильтрованном списке он одинаков у каждой
         // строки и только засоряет озвучку. Прогресс оставляем везде. Метку
         // «в избранном» показываем вне вкладки «Избранное» — там она у всех.
         if (filterMode == FILTER_ALL) meta.add(statusLabel(rec.status))
         if (rec.favorite && filterMode != FILTER_FAV) meta.add(getString(R.string.fav_label))
         if (rec.lastOpenedAt > 0L) progressText(rec)?.let { meta.add(it) }
-        return if (meta.isEmpty()) {
+        val head = if (number == null) {
             rec.displayTitle
         } else {
-            rec.displayTitle + "\n" + meta.joinToString(" · ")
+            // Порядок внутри серии слышен сразу: «2. Трон рассветного утра».
+            getString(R.string.series_book_prefix, number, rec.displayTitle)
         }
+        return if (meta.isEmpty()) head else head + "\n" + meta.joinToString(" · ")
     }
 
-    /** Серия для строки полки: «Серия: Хроники Амбера, книга 2». null — серии
-     *  нет (или запись её ещё не проверяла). Показывается только в сортировке
-     *  по сериям (msg6042). */
+    /** Серия для строки полки: «Серия: Хроники Амбера, книга 2». null — серии нет.
+     *  16.12.2026: имя и номер берём из [Series] — то есть не только из FB2, но и
+     *  из названия книги, имени файла и папки «Автор/Серия», куда ложится пачка из
+     *  каталога. Иначе EPUB и TXT никогда не имели бы подписи серии, и grouping для
+     *  них не работал бы. */
     private fun seriesRowText(rec: BookRecord): String? {
-        val s = rec.series?.takeIf { it.isNotBlank() } ?: return null
-        val no = rec.seriesNo?.takeIf { it.isNotBlank() }
+        val s = Series.nameOf(rec, booksRootForGroups()) ?: return null
+        val no = Series.numberOf(rec)
         return if (no == null) getString(R.string.series_row, s)
         else getString(R.string.series_row_no, s, no)
     }
@@ -1392,15 +1983,29 @@ class LibraryActivity(private val act: SectionActivity) {
         // msg4348: к строке добавлены имя файла и хвост адреса — по логу видно,
         // один это файл под двумя адресами или две разные книги с одним
         // названием (на слух их не различить, отсюда путаница с местом).
-        Diag.log(
-            act, "shelf",
-            "строка «${rec.displayTitle}» [${rec.name}, ${uriTail(rec.uri)}]: " +
-                "запись глава ${rec.chapter}, предл. ${rec.sentence}, " +
-                "процент ${rec.readPct} → " + (pct?.let { "$it%" } ?: "без строки прогресса") +
-                // 24.10.2026: статус и время открытия — чтобы разбирать порядок
-                // полки по журналу, а не по экрану («почему моя книга вторая»).
-                "; статус ${rec.status}, открыта ${rec.lastOpenedAt}"
-        )
+        //
+        // 18.12.2026 (жалоба тестера на 5000 книгах «полка падает»): ЭТА СТРОКА
+        // писалась на КАЖДУЮ привязанную строку списка, а `Diag.log` — это
+        // @Synchronized открытие файла, запуск на каждой прокрученной строке.
+        // На полке в пять тысяч книг человек пролистывает её за минуты, журнал
+        // разрастается за порог обрезки — и с той поры КАЖДАЯ новая строка ещё и
+        // перечитывает + переписывает весь журнал. Замер: 25 свайпов по полке из
+        // 5000 книг добавили 21 КБ журнала (около сотни открытий файла) на главной
+        // нитке. Теперь строк не больше [ROW_LOG_BUDGET] на одну сборку полки:
+        // разбор «почему 0%» остаётся возможным (жалобы приходят на свежей полке),
+        // а прокрутка перестает стоить дисковых операций.
+        if (rowLogLeft > 0) {
+            rowLogLeft--
+            Diag.log(
+                act, "shelf",
+                "строка «${rec.displayTitle}» [${rec.name}, ${uriTail(rec.uri)}]: " +
+                    "запись глава ${rec.chapter}, предл. ${rec.sentence}, " +
+                    "процент ${rec.readPct} → " + (pct?.let { "$it%" } ?: "без строки прогресса") +
+                    // 24.10.2026: статус и время открытия — чтобы разбирать порядок
+                    // полки по журналу, а не по экрану («почему моя книга вторая»).
+                    "; статус ${rec.status}, открыта ${rec.lastOpenedAt}"
+            )
+        }
         return pct?.let { getString(R.string.lib_progress_pct, it) }
     }
 
@@ -1445,57 +2050,82 @@ class LibraryActivity(private val act: SectionActivity) {
 
     private fun titleKey(a: BookRecord) = a.displayTitle.lowercase(Locale.ROOT)
 
-    /** Отсортировать отфильтрованный список [list] по режиму [mode]. */
+    /** Книга с уже посчитанными ключами сортировки — см. [sortBooks]. */
+    private class SortRow(
+        val rec: BookRecord,
+        val title: String,
+        val author: String,
+        val series: String,
+        val number: Double,
+        val grouped: Boolean,
+        val size: Long,
+    )
+
+    /** Отсортировать отфильтрованный список [list] по режиму [mode].
+     *
+     *  18.12.2026 (жалоба тестера: «после обновления библиотека грузится дольше»,
+     *  записей у него около двух тысяч). Ключи стояли ВНУТРИ селекторов
+     *  `compareBy`, а Kotlin звал селектор на КАЖДОЕ сравнение: вместо двух тысяч
+     *  раз — под сорок тысяч вызовов на один показ полки. Замер на эмуляторе:
+     *  «по названию» 158 мс, «по сериям» — больше секунды, и это только
+     *  сортировка. Теперь список один раз раскладывается в [SortRow] с готовыми
+     *  ключами, сортируется по полям и собирается обратно. Порядок прежний: те же
+     *  ключи и тот же вторичный порядок по названию. Серийные ключи берутся из
+     *  [shelfDerivedData] — того же просчёта, по которому полка собирает группы,
+     *  чтобы «по сериям» не рассорировал книги иначе, чем они сгруппированы. */
     private fun sortBooks(list: List<BookRecord>, mode: Int): List<BookRecord> {
-        return when (mode) {
+        val bySeries = mode == SORT_SERIES || mode == SORT_SERIES_TOP
+        val d = if (bySeries) shelfDerivedData() else null
+        val rows = list.map { rec ->
+            val key = if (bySeries) d?.keys?.get(rec) else null
+            SortRow(
+                rec = rec,
+                title = rec.displayTitle.lowercase(Locale.ROOT),
+                author = (rec.author ?: "").lowercase(Locale.ROOT),
+                series = if (bySeries) (d?.names?.get(rec) ?: "").lowercase(Locale.ROOT) else "",
+                number = if (bySeries) Series.orderKey(d?.numbers?.get(rec)) else 0.0,
+                // Группа, которую полка действительно показывает заголовком: ключ
+                // есть И имя серии нашлось. Иначе книга стоит в блоке без серии.
+                grouped = key != null && d?.groupNames?.containsKey(key) == true,
+                size = if (mode == SORT_SIZE) fileSizeBytes(rec) else 0L,
+            )
+        }
+        val cmp: Comparator<SortRow> = when (mode) {
             // Сначала новые (по дате добавления), внутри — по названию.
-            SORT_DATE -> list.sortedWith(
-                compareByDescending<BookRecord> { it.addedAt }.thenBy { titleKey(it) }
-            )
+            SORT_DATE -> compareByDescending<SortRow> { it.rec.addedAt }.thenBy { it.title }
             // По автору: без автора — в конец; внутри автора — по названию.
-            SORT_AUTHOR -> list.sortedWith(
-                compareBy<BookRecord>(
-                    { it.author.isNullOrBlank() },
-                    { (it.author ?: "").lowercase(Locale.ROOT) },
-                    { titleKey(it) },
-                )
-            )
+            SORT_AUTHOR -> compareBy<SortRow>({ it.author.isBlank() }, { it.author }, { it.title })
             // Недавно читанные сверху; никогда не читанные — в конец по названию.
-            SORT_LASTREAD -> list.sortedWith { a, b ->
-                val oa = a.lastOpenedAt > 0L
-                val ob = b.lastOpenedAt > 0L
-                when {
-                    oa != ob -> if (oa) -1 else 1
-                    oa -> {
-                        val c = b.lastOpenedAt.compareTo(a.lastOpenedAt)
-                        if (c != 0) c else titleKey(a).compareTo(titleKey(b))
-                    }
-                    else -> titleKey(a).compareTo(titleKey(b))
-                }
-            }
-            // Больше файл — выше (размер нужен не для каждой сортировки, кэш).
-            SORT_SIZE -> list.sortedWith(
-                compareByDescending<BookRecord> { fileSizeBytes(it) }.thenBy { titleKey(it) }
-            )
+            SORT_LASTREAD -> compareByDescending<SortRow> { it.rec.lastOpenedAt }.thenBy { it.title }
+            // Больше файл — выше (размер посчитан один раз на книгу, см. кэш).
+            SORT_SIZE -> compareByDescending<SortRow> { it.size }.thenBy { it.title }
             // «Сначала недочитанные»: дочитанные уходят вниз, обе группы — по названию.
-            SORT_UNFINISHED -> list.sortedWith(
-                compareBy<BookRecord>({ it.status == BookRecord.STATUS_FINISHED }, { titleKey(it) })
+            SORT_UNFINISHED -> compareBy<SortRow>(
+                { it.rec.status == BookRecord.STATUS_FINISHED },
+                { it.title },
             )
             // msg6042: «по сериям». Сначала книги с серией — серии подряд, внутри
             // серии по номеру (в fb2 он строкой: «1.5» должен встать между 1 и 2,
             // поэтому сортируем числом), при равных номерах — по названию. Книги
             // без серии (в том числе pdf/docx и те fb2, где её не заполнили) —
             // вниз одним блоком по названию. Так ни одна книга не пропадает.
-            SORT_SERIES -> list.sortedWith(
-                compareBy<BookRecord>(
-                    { it.series.isNullOrBlank() },
-                    { (it.series ?: "").lowercase(Locale.ROOT) },
-                    { seriesNumberKey(it.seriesNo) },
-                    { titleKey(it) },
-                )
+            SORT_SERIES -> compareBy<SortRow>(
+                { it.series.isBlank() },
+                { it.series },
+                { it.number },
+                { it.title },
             )
-            else -> list.sortedWith(compareBy<BookRecord> { titleKey(it) })
+            // «Серии наверху» (16.12.2026): сначала собранные группы по имени серии
+            // и номеру внутри, затем книги вне серий — по названию.
+            SORT_SERIES_TOP -> compareBy<SortRow>(
+                { !it.grouped },
+                { it.series },
+                { it.number },
+                { it.title },
+            )
+            else -> compareBy { it.title }
         }
+        return rows.sortedWith(cmp).map { it.rec }
     }
 
     /** Номер книги в серии как число. Пустой или нечисловой — в конец своей
@@ -1644,6 +2274,10 @@ class LibraryActivity(private val act: SectionActivity) {
         }
         item(getString(R.string.lib_menu_sort)) { showGlobalSortDialog() }
         item(getString(R.string.lib_menu_view)) { showViewDialog() }
+        // 16.12.2026, просьба Сержа: «при 200 книгах серию надо искать — добавь
+        // показ только серий». Одна строка меню, состояние помнится глобально:
+        // это способ взгляда, а не порядок, и на всех вкладках он нужен одинаковый.
+        item(getString(R.string.lib_menu_only_series)) { showOnlySeriesDialog() }
         item(getString(R.string.quotes_section, qCount)) {
             startActivity(Intent(act, QuotesActivity::class.java))
         }
@@ -1737,7 +2371,9 @@ class LibraryActivity(private val act: SectionActivity) {
      *  только по галочке; без неё книгу всё равно прячем от скана, иначе
      *  автоскан вернёт её на полку следующей же строкой. */
     private fun clearCategory(recs: List<BookRecord>, withFiles: Boolean) {
-        val outcomes = recs.map { removeBook(it, withFiles) }
+        // Пачкой (см. [shelfBatch]): вкладка «Все» на большой полке — это тысячи
+        // книг, и поштучный путь вешал главную нитку надолго.
+        val outcomes = shelfBatch { recs.map { removeBook(it, withFiles) } }
         // Файл стереть не удалось — книгу не убираем (см. [BookDelete.book]);
         // таких считаем отдельно, иначе «удалено вместе с файлами» было бы неправдой.
         val kept = outcomes.count { !it.removed }
@@ -1772,7 +2408,10 @@ class LibraryActivity(private val act: SectionActivity) {
 
     /** «Избранное»: снять метку у всех книг вкладки. Книги и файлы на месте. */
     private fun unfavoriteAll(recs: List<BookRecord>) {
-        recs.forEach { BookStore.upsert(act, it.copy(favorite = false)) }
+        // Пачкой (19.12.2026, замер на 408 книгах): без [shelfBatch] каждая
+        // запись тянула свою пересборку и свою запись реестра — ~0,7 с главной
+        // нитки и три сохранения вместо одного.
+        shelfBatch { recs.forEach { BookStore.upsert(act, it.copy(favorite = false)) } }
         Diag.log(act, "lib", "снята метка «Избранное»: ${recs.size} книг")
         afterCategoryCleared(plurals(R.plurals.cat_unfav_done, recs.size))
     }
@@ -1828,6 +2467,37 @@ class LibraryActivity(private val act: SectionActivity) {
             .show()
     }
 
+    /** Режим списка: показывать все книги или только серии (16.12.2026, просьба
+     *  Сержа). На полке из двухсот книг серии разбросаны по алфавиту, и искать их
+     *  вслепую долго. Режим «только серии» оставляет одну строку на серию — даже
+     *  если в ней одна книга, — и добавляет последнюю группу «Без серии», чтобы ни
+     *  одна книга не исчезла со списка. Помнится глобально: это способ взгляда, а
+     *  не порядок, и он нужен на любой вкладке. */
+    private fun showOnlySeriesDialog() {
+        val opts = arrayOf(
+            getString(R.string.series_view_all),
+            getString(R.string.series_view_only),
+        )
+        MaterialAlertDialogBuilder(act)
+            .setTitle(R.string.lib_only_series_title)
+            .setSingleChoiceItems(opts, if (onlySeries()) 1 else 0) { d, which ->
+                val on = which == 1
+                d.dismiss()
+                if (on == onlySeries()) return@setSingleChoiceItems
+                prefs.edit { putBoolean(KEY_LIB_ONLY_SERIES, on) }
+                rebuildShelf()
+                toast(getString(
+                    if (on) R.string.series_view_on else R.string.series_view_off
+                ))
+                Diag.log(
+                    act, "shelf",
+                    "вид списка: ${if (on) "только серии" else "все книги"}, книг на вкладке ${shownRecords.size}",
+                )
+            }
+            .setNegativeButton(getString(R.string.dialog_close), null)
+            .show()
+    }
+
     /** Применить вид к полке: сетка — колонки карточек (одна при крупном
      *  шрифте, см. [gridColumns]), список — строки. Зовётся при первом показе и
      *  при смене в меню «Ещё». Вместе с видом ставим галочку обложек: она имеет
@@ -1848,7 +2518,14 @@ class LibraryActivity(private val act: SectionActivity) {
         val colsOk = !want || (lm as? GridLayoutManager)?.spanCount == gridColumns()
         if (lm == null || have != want || !colsOk) {
             binding.bookList.layoutManager = if (want) {
-                GridLayoutManager(act, gridColumns())
+                GridLayoutManager(act, gridColumns()).apply {
+                    // 16.12.2026: заголовок серии занимает ВЕСЬ ряд сетки, а не
+                    // одну ячейку — иначе он выглядит как соседняя книга.
+                    spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                        override fun getSpanSize(position: Int): Int =
+                            adapter.spanAt(position, spanCount)
+                    }
+                }
             } else {
                 LinearLayoutManager(act)
             }
@@ -1873,9 +2550,17 @@ class LibraryActivity(private val act: SectionActivity) {
     /** Озвучка карточки-сетки: то, что видно на карточке (название, автор), и
      *  прогресс чтения — чтобы в сетке тоже было слышно, сколько прочитано
      *  (msg656). Статус, как и раньше, остаётся в полном списке. */
-    private fun cardText(rec: BookRecord): String {
+    private fun cardText(rec: BookRecord, number: String? = null): String {
         val author = rec.author?.takeIf { it.isNotBlank() }
-        val base = StringBuilder(if (author == null) rec.displayTitle else rec.displayTitle + "\n" + author)
+        // Внутри развернутой серии название подписывается номером: в сетке на
+        // обложке его нарисовать негде (картинка чужая), а порядок слышать надо.
+        val head = if (number == null) {
+            rec.displayTitle
+        } else {
+            getString(R.string.series_book_prefix, number, rec.displayTitle)
+        }
+        val base = StringBuilder(if (author == null) head else head + "\n" + author)
+        if (number == null) seriesRowText(rec)?.let { base.append('\n').append(it) }
         if (rec.lastOpenedAt > 0L) progressText(rec)?.let { base.append('\n').append(it) }
         if (rec.favorite && filterMode != FILTER_FAV) base.append('\n').append(getString(R.string.fav_label))
         return base.toString()
@@ -2041,25 +2726,29 @@ class LibraryActivity(private val act: SectionActivity) {
      */
     private fun repairShelfTitles(): Int {
         var fixed = 0
-        for (rec in BookStore.all(act)) {
-            if (fixed >= TITLE_REPAIR_MAX) break
-            if (!rec.customTitle.isNullOrBlank()) continue
-            val cur = rec.title?.trim().orEmpty()
-            if (cur.isNotEmpty() && !cur.equals(rec.name.trim(), ignoreCase = true)) continue
-            val ext = rec.uri.substringAfterLast('.', "")
-            if (!ext.equals("pdf", ignoreCase = true)) continue
-            val file = pdfFileFor(rec.uri) ?: continue
-            val t = try {
-                PdfParser.peekPageTitle(file, act.cacheDir)
-            } catch (_: Throwable) {
-                null
-            } finally {
-                if (file.absolutePath.startsWith(act.cacheDir.absolutePath)) file.delete()
+        // Пачка: до 20 названий = 20 полных перезаписей реестра (на 5000 записей
+        // это ~100 МБ за один скан). 18.12.2026, см. [fixRecordNames].
+        BookStore.batch(act) {
+            for (rec in BookStore.all(act)) {
+                if (fixed >= TITLE_REPAIR_MAX) break
+                if (!rec.customTitle.isNullOrBlank()) continue
+                val cur = rec.title?.trim().orEmpty()
+                if (cur.isNotEmpty() && !cur.equals(rec.name.trim(), ignoreCase = true)) continue
+                val ext = rec.uri.substringAfterLast('.', "")
+                if (!ext.equals("pdf", ignoreCase = true)) continue
+                val file = pdfFileFor(rec.uri) ?: continue
+                val t = try {
+                    PdfParser.peekPageTitle(file, act.cacheDir)
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    if (file.absolutePath.startsWith(act.cacheDir.absolutePath)) file.delete()
+                }
+                if (t.isNullOrBlank() || t == cur) continue
+                runCatching { BookStore.upsert(act, rec.copy(title = t)) }
+                Diag.log(act, "shelf", "название из титульного листа: «$t» (было «$cur»)")
+                fixed++
             }
-            if (t.isNullOrBlank() || t == cur) continue
-            runCatching { BookStore.upsert(act, rec.copy(title = t)) }
-            Diag.log(act, "shelf", "название из титульного листа: «$t» (было «$cur»)")
-            fixed++
         }
         return fixed
     }
@@ -2225,10 +2914,18 @@ class LibraryActivity(private val act: SectionActivity) {
             )
             return emptyList()
         }
-        for (r in gone) {
-            BookStore.remove(act, r.uri)
-            Diag.log(act, "shelf", "запись без файла убрана с полки: ${r.name}")
-        }
+        // Снимаем ОДНИМ сохранением полки (18.12.2026, жалоба тестера на 5000
+        // книгах): прежний цикл звал `BookStore.remove` на каждую мёртвую запись,
+        // и каждое снимание перетирало весь `library.json`. Когда мёртвых много,
+        // фоновый скан не заканчивался никогда, а показ полки ждал реестр под
+        // тем же монитором.
+        BookStore.removeAll(act, gone.map { it.uri })
+        Diag.log(
+            act, "shelf",
+            "запись без файла убрана с полки: ${gone.size} шт " +
+                "(" + gone.take(3).joinToString(", ") { it.name } +
+                (if (gone.size > 3) "…" else "") + ")"
+        )
         return gone
     }
 
@@ -2267,12 +2964,14 @@ class LibraryActivity(private val act: SectionActivity) {
      *  человека). Файлы на диске не трогаем: книга вернётся на полку сканом
      *  папки, а место чтения — нет. */
     private fun removeDead(dead: List<BookRecord>) {
+        // Одно сохранение полки на всю пачку — см. [dropDeadRecords].
+        if (dead.isEmpty()) return
+        BookStore.removeAll(act, dead.map { it.uri })
         for (r in dead) {
-            BookStore.remove(act, r.uri)
             // Кэш разобранного текста под этим адресом — сирота (как при склейке).
             BookCache.remove(act, r.uri.toUri())
-            Diag.log(act, "shelf", "запись без файла убрана вручную: ${r.name}")
         }
+        Diag.log(act, "shelf", "запись без файла убрана вручную: ${dead.size} шт")
         announceDeadRecords(dead)
         refresh()
     }
@@ -2761,47 +3460,52 @@ class LibraryActivity(private val act: SectionActivity) {
      *  строка полки выходит без названия, без картинки и без вида файла.
      *  Берём имя из адреса самого файла — оно там всегда есть. */
     private fun fixRecordNames(): Int {
+        // Пачка: без `batch` каждая починенная запись перезаписывала бы весь
+        // `library.json` (18.12.2026, жалоба тестера на 5000 книгах: фоновый скан
+        // на такой полке шёл минутами и держал реестр под замком).
         var fixed = 0
         var healed = 0
-        for (r in BookStore.all(act)) {
-            var rec = r
-            var changed = false
-            if (!rec.name.contains('.')) {
-                val tail = runCatching {
-                    Uri.decode(rec.uri.toUri().lastPathSegment ?: "")
-                }.getOrNull().orEmpty()
-                if (tail.contains('.') && tail != rec.name) {
-                    rec = rec.copy(name = tail)
-                    changed = true
-                    Diag.log(act, "shelf", "имя книги починено по адресу: «${r.name}» → «$tail»")
+        BookStore.batch(act) {
+            for (r in BookStore.all(act)) {
+                var rec = r
+                var changed = false
+                if (!rec.name.contains('.')) {
+                    val tail = runCatching {
+                        Uri.decode(rec.uri.toUri().lastPathSegment ?: "")
+                    }.getOrNull().orEmpty()
+                    if (tail.contains('.') && tail != rec.name) {
+                        rec = rec.copy(name = tail)
+                        changed = true
+                        Diag.log(act, "shelf", "имя книги починено по адресу: «${r.name}» → «$tail»")
+                    }
                 }
-            }
-            // 29.10.2026, вторая жалоба Сержа: «видел ещё одну такую книгу, зашёл в
-            // неё — запись обновилась». Значит у записи не было названия, пока книгу
-            // не открыли. Дозаполняем сами, не дожидаясь открытия: имя-заглушка
-            // («book», «download…») или название не годится для полки — читаем
-            // метаданные из файла. Не больше [TITLE_HEAL_MAX] за один скан: скан не
-            // должен превращаться в чтение половины библиотеки.
-            val badName = rec.name.substringBeforeLast('.').length < 3 ||
-                rec.name.startsWith("download")
-            val noTitle = rec.customTitle.isNullOrBlank() &&
-                (rec.title == null || !BookRecord.usableTitle(rec.title))
-            if (noTitle && healed < TITLE_HEAL_MAX) {
-                val uri = runCatching { rec.uri.toUri() }.getOrNull()
-                val meta = if (uri != null) readMeta(uri, rec.name) else null
-                val t = meta?.title?.takeIf { BookRecord.usableTitle(it) }
-                if (t != null) {
-                    rec = rec.copy(title = t, author = meta?.author ?: rec.author)
-                    changed = true
-                    healed++
-                    Diag.log(act, "shelf", "название дописано из файла: «$t» (${rec.name})")
-                } else if (badName) {
-                    healed++
+                // 29.10.2026, вторая жалоба Сержа: «видел ещё одну такую книгу, зашёл в
+                // неё — запись обновилась». Значит у записи не было названия, пока книгу
+                // не открыли. Дозаполняем сами, не дожидаясь открытия: имя-заглушка
+                // («book», «download…») или название не годится для полки — читаем
+                // метаданные из файла. Не больше [TITLE_HEAL_MAX] за один скан: скан не
+                // должен превращаться в чтение половины библиотеки.
+                val badName = rec.name.substringBeforeLast('.').length < 3 ||
+                    rec.name.startsWith("download")
+                val noTitle = rec.customTitle.isNullOrBlank() &&
+                    (rec.title == null || !BookRecord.usableTitle(rec.title))
+                if (noTitle && healed < TITLE_HEAL_MAX) {
+                    val uri = runCatching { rec.uri.toUri() }.getOrNull()
+                    val meta = if (uri != null) readMeta(uri, rec.name) else null
+                    val t = meta?.title?.takeIf { BookRecord.usableTitle(it) }
+                    if (t != null) {
+                        rec = rec.copy(title = t, author = meta?.author ?: rec.author)
+                        changed = true
+                        healed++
+                        Diag.log(act, "shelf", "название дописано из файла: «$t» (${rec.name})")
+                    } else if (badName) {
+                        healed++
+                    }
                 }
-            }
-            if (changed) {
-                BookStore.upsert(act, rec)
-                fixed++
+                if (changed) {
+                    BookStore.upsert(act, rec)
+                    fixed++
+                }
             }
         }
         if (fixed > 0) Diag.log(act, "shelf", "имён и названий починено при скане: $fixed")
@@ -3169,34 +3873,17 @@ class LibraryActivity(private val act: SectionActivity) {
      *  в середину списка, и до него надо было листать. Название книги никуда не
      *  пропало — оно первой строкой в самом окне информации. */
     private fun showBookMenu(rec: BookRecord, extra: Pair<String, () -> Unit>? = null) {
-        val finished = rec.status == BookRecord.STATUS_FINISHED
-        // 23.11.2026 (просьба Сержа: «в меню файла по долгому в менеджере чтобы
-        // было тоже удаление файла»): менеджер дописывает LAST-пункт своим
-        // action'ом — на полке ничего лишнего не появляется.
-        val opts = ArrayList(
-            listOf(
-                getString(R.string.library_menu_info),
-                getString(R.string.library_menu_share),
-                getString(if (rec.favorite) R.string.library_menu_unfav else R.string.library_menu_fav),
-                getString(R.string.library_menu_rename),
-                getString(if (finished) R.string.library_menu_unfinish else R.string.library_menu_finish),
-                getString(R.string.library_menu_unshelve),
-                getString(R.string.library_menu_delete),
-            ),
-        )
-        if (extra != null) opts.add(extra.first)
+        // 23.11.2026 (просьба Сержа): менеджер файлов дописывает СВОЙ последний
+        // пункт («удалить файл») — на полке `extra` null, и там ничего лишнего.
+        val acts = ArrayList(bookRowActions(rec))
+        if (extra != null) acts.add(extra)
         MaterialAlertDialogBuilder(act)
-            .setItems(opts.toTypedArray()) { _, which ->
-                when (which) {
-                    0 -> showBookInfo(rec)
-                    1 -> shareBook(rec)
-                    2 -> toggleFavorite(rec)
-                    3 -> renameBook(rec)
-                    4 -> toggleFinished(rec, finished)
-                    5 -> confirmUnshelve(rec)
-                    6 -> confirmDelete(rec)
-                    else -> extra?.second?.invoke()
-                }
+            .setItems(acts.map { it.first }.toTypedArray()) { _, which ->
+                // 17.12.2026: список берётся у [bookRowActions] — того же источника,
+                // что и меню «Действия» диктора. Раньше здесь лежал отдельный
+                // перечень по номерам, и новый пункт «докачать книги серии» в меню
+                // долгого нажатия не появлялся вовсе (жалоба Сержа).
+                acts.getOrNull(which)?.second?.invoke()
             }
             // msg1977: «Закрыть» убрана — жест «назад»/тап мимо и так закрывает
             // меню, лишняя кнопка только плодит шум в озвучке.
@@ -3615,12 +4302,26 @@ class LibraryActivity(private val act: SectionActivity) {
     private fun removeBook(rec: BookRecord, withFiles: Boolean): BookDelete.Outcome =
         BookDelete.book(act, rec, withFiles)
 
-    /** Проигравший дубль (msg1333/1336): файл-копию убираем с диска, а uri
-     *  прячем в скрытый список — если файл ещё подхватил авто-скан папки, запись
-     *  он не вернёт. Файл стереть не вышло — не прячем: скрывать то, что лежит на
-     *  диске, и есть та ошибка, из-за которой книги пропадали с полки. */
-    private fun removeDupFile(uriStr: String) {
-        val uri = runCatching { uriStr.toUri() }.getOrNull() ?: return
+    /** Один шаг пачкой по всем трём журналам полки: реестр, метки «не возвращать при
+     *  скане» и память убранного пишутся ОДИН раз на весь цикл (19.12.2026, замер на
+     *  5008 записях: каждая снятая книга тянула свою перезапись `library.json`, свою
+     *  перезапись настроек и свою строку журнала — на «очистить вкладку» это вешало
+     *  главную нитку на секунды, а человек называл это «читалка падает»). */
+    private fun <T> shelfBatch(block: () -> T): T =
+        RemovedLog.batch(act) {
+            BookDelete.batch(act) {
+                BookStore.batch(act, block)
+            }
+        }
+
+    /** Проигравший дубль (msg1333/1336): файл-копию убираем с диска и говорим,
+     *  вышло ли; метку «не возвращать при скане» ставит вызывающий ОДНИМ разом по
+     *  всей пачке (см. [hideManyFromScan]) — иначе на каждой книге уходила
+     *  перезапись всего файла настроек. Файл стереть не вышло — не прячем:
+     *  скрывать то, что лежит на диске, и есть та ошибка, из-за которой книги
+     *  пропадали с полки. */
+    private fun deleteDupFile(uriStr: String): Boolean {
+        val uri = runCatching { uriStr.toUri() }.getOrNull() ?: return false
         val deleted = try {
             when (uri.scheme) {
                 "file" -> uri.path?.let { File(it).delete() } ?: false
@@ -3631,9 +4332,7 @@ class LibraryActivity(private val act: SectionActivity) {
             false
         }
         BookCache.remove(act, uri)
-        if (deleted) hideFromScan(uriStr)
-        Diag.log(act, "lib", if (deleted) "файл дубля удалён: $uriStr"
-            else "файл дубля стереть не удалось — оставляю видимым: $uriStr")
+        return deleted
     }
 
     // ——— Дубли «один файл — два адреса» (msg1345/1346) ———
@@ -3649,7 +4348,21 @@ class LibraryActivity(private val act: SectionActivity) {
         val fresh = BookStore.all(act).associateBy { it.uri }
         if (fresh.isEmpty()) return
         shownRecords = shownRecords.map { fresh[it.uri] ?: it }
-        adapter.updateInPlace(fresh)
+        // 16.12.2026: группы пересобираем из свежих записей — иначе заголовок серии
+        // продолжает говорить «читаю книгу 2» и старый счёт, хотя книгу дочитали, а
+        // после переключения галочки «собирать серии» полка осталась бы в прошлом
+        // виде. DiffUtil трогает только изменившиеся строки, поэтому правило L1b (не
+        // пересобирать полку после возврата из книги, чтобы не сдвинуть фокус) не
+        // нарушается.
+        lastSorted = lastSorted.map { fresh[it.uri] ?: it }
+        if (!seriesGrouping()) {
+            adapter.updateInPlace(fresh)
+        } else if (renderedGrouping) {
+            rebuildShelf()
+        } else {
+            adapter.updateInPlace(fresh)
+            rebuildShelf()
+        }
         updateContinueButton()
     }
 
@@ -3669,6 +4382,11 @@ class LibraryActivity(private val act: SectionActivity) {
         BookDelete.diskPathOf(uriStr, tp)
 
     private fun hideFromScan(uriStr: String) = BookDelete.hideFromScan(act, uriStr)
+
+    /** Метка «не возвращать при скане» пачкой: одна перезапись настроек на все
+     *  склеенные записи показа полки (18.12.2026, жалоба тестера на 5000 книгах). */
+    private fun hideManyFromScan(uris: Collection<String>) =
+        BookDelete.hideManyFromScan(act, uris)
 
     /** Пропустить ли документ при скане: uri уже в скрытом списке, либо реальный
      *  путь файла спрятан (книгу удаляли под другим адресом). */
@@ -3692,19 +4410,27 @@ class LibraryActivity(private val act: SectionActivity) {
             if (p != null) byPath.getOrPut(p) { ArrayList() }.add(r)
         }
         var removed = 0
+        val drop = ArrayList<String>()
         for (g in byPath.values) {
             if (g.size < 2) continue
             var best = g[0]
             for (r in g) best = BookStore.betterForKeep(best, r)
             for (r in g) if (r.uri != best.uri) {
-                BookStore.remove(act, r.uri)
+                // Снимаем ОДНИМ сохранением полки в конце (18.12.2026, жалоба
+                // тестера «полка падает» на 5000 книгах): прежний `BookStore.remove`
+                // на каждый дубль перетирал весь `library.json` — при пяти тысячах
+                // записей это несколько мегабайт на каждую снятую строку, на
+                // ГЛАВНОЙ нитке, при каждом показе полки. Тысячи дублей = десятки
+                // секунд = «App isn't responding».
+                drop.add(r.uri)
                 // msg3081+: кэш, разобранный под удаляемым адресом, — сирота.
                 BookCache.remove(act, r.uri.toUri())
-                hideFromScan(r.uri)
                 removed++
             }
         }
-        if (removed > 0) {
+        if (drop.isNotEmpty()) {
+            BookStore.removeAll(act, drop)
+            hideManyFromScan(drop)
             Diag.log(act, "lib", "склеены дубли одной книги (тот же файл): $removed")
         }
         return BookStore.all(act)
@@ -3766,6 +4492,12 @@ class LibraryActivity(private val act: SectionActivity) {
         // прежними режимами (tabSort откатывает неизвестное на «по названию»).
         internal const val SORT_SERIES = 7
 
+        // 16.12.2026 (просьба Сержа: «при 200 книгах свёрнутая серия надо искать»):
+        // «серии наверху» — собранные группы встают в начало списка, книги без серии
+        // — следом по названию. Это тот же список и те же группы, только порядок
+        // другой, поэтому и откат — обратно любую другую сортировку.
+        internal const val SORT_SERIES_TOP = 8
+
         /** С какого процента книгу считаем дочитанной при показе на полке
          *  (24.10.2026). Не 100: у книги, где чтение дошло до последнего
          *  предложения, процент считается по «линейке» ползунка и может быть 98-99. */
@@ -3779,7 +4511,7 @@ class LibraryActivity(private val act: SectionActivity) {
         /** Варианты сортировки (порядок в диалоге). */
         internal val SORT_CHOICES = intArrayOf(
             SORT_TITLE, SORT_DATE, SORT_AUTHOR, SORT_LASTREAD, SORT_SIZE, SORT_UNFINISHED,
-            SORT_SERIES,
+            SORT_SERIES, SORT_SERIES_TOP,
         )
 
         /** Подпись варианта сортировки по его id (не по позиции в списке). */
@@ -3790,6 +4522,7 @@ class LibraryActivity(private val act: SectionActivity) {
             SORT_SIZE -> R.string.sort_size
             SORT_UNFINISHED -> R.string.sort_unfinished
             SORT_SERIES -> R.string.sort_series
+            SORT_SERIES_TOP -> R.string.sort_series_top
             else -> R.string.sort_title
         }
 
@@ -3869,6 +4602,12 @@ class LibraryActivity(private val act: SectionActivity) {
         // Спрятанные от скана адреса и пути переехали в [BookDelete] 07.10.2026.
         private const val KEY_LIB_FILTER = "lib_filter"
         private const val KEY_LIB_VIEW = "lib_view"
+        // 16.12.2026: сворачиваемые группы серий (просьба Сержа). Включено по умолчанию,
+        // выключается одной галочкой в настройках.
+        internal const val KEY_LIB_SERIES_GROUPS = "lib_series_groups"
+        // 16.12.2026: режим «только серии» из меню «⋮» (просьба Сержа). Глобальный:
+        // это способ взгляда, а не порядок, и он нужен на любой вкладке.
+        internal const val KEY_LIB_ONLY_SERIES = "lib_only_series"
         /** 11.12.2026 (просьба Сержа): помнить, поставлена ли в окне «Удалить
          *  все книги» галочка «удалить и файлы». Значение — привычка человека,
          *  а не свойство одного окна, поэтому живёт в настройках. */
@@ -3890,6 +4629,12 @@ class LibraryActivity(private val act: SectionActivity) {
         internal const val LIB_SWIPE_DEFAULT = false
 
         private const val GRID_COLUMNS = 2
+
+        /** Сколько строк «полка: строка …» писать на одну сборку списка
+         *  (18.12.2026, жалоба тестера на 5000 книгах): прежде писалась строка на
+         *  КАЖДУЮ привязанную книгу, а это открытие файла журнала на главной нитке.
+         *  Десяток-другой строк разборщику хватает, пять тысяч — вешают прокрутку. */
+        private const val ROW_LOG_BUDGET = 24
 
         // Ставит MainActivity перед «назад в библиотеку»: полка не должна
         // перехватывать onResume как «запуск с рабочего стола» и прыгать

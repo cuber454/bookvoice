@@ -36,6 +36,13 @@ import androidx.recyclerview.widget.RecyclerView
  * список, поэтому назад из текста в титульную страницу и начало книги теперь
  * можно вернуться свободно.
  */
+// Подсказка линта про notifyDataSetChanged отключена для класса намеренно: лента
+// читалки пересобирается целиком ровно в те моменты, когда изменилось ВСЁ сразу —
+// набор абзацев (submitBook), размер шрифта (он перекладывает строки), цвет
+// подсветки, выделение. Точечные уведомления для этих случаев значат то же
+// самое, но их проще просмотреть: пропустив одну строку, получили бы старый
+// шрифт или старую подсветку на половине экрана.
+@android.annotation.SuppressLint("NotifyDataSetChanged")
 class SentenceAdapter(
     private val onSentenceClick: (Int, Int) -> Unit,
     private val onSentenceLongClick: (Int, Int) -> Unit = { _, _ -> },

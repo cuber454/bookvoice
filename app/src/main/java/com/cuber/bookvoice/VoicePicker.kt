@@ -398,11 +398,27 @@ class VoicePicker(
         if (p != null && p.isReady && !fresh) askVoices(p, announce = true, then = then) else then()
     }
 
+    /** Писать в строку только если текст ДЕЙСТВИТЕЛЬНО изменился.
+     *
+     *  20.12.2026, просьба Сержа: «переключатель читает эту строчку заново, а надо
+     *  просто „включено“ или „выключено“». Причина не в самом переключателе, а в
+     *  [refresh]: после любого изменения он переставлял текст ВСЕХ строк набора,
+     *  а диктор читает замену текста как изменение экрана и перечитывал соседнюю
+     *  строку поверх состояния флажка. Если текст тот же — узел не трогаем. */
+    private fun setRowText(v: TextView, text: CharSequence) {
+        if (v.text != text) v.text = text
+    }
+
+    /** То же для описания для диктора: та же причина. */
+    private fun setRowDesc(v: TextView, desc: CharSequence) {
+        if (v.contentDescription != desc) v.contentDescription = desc
+    }
+
     /** Перерисовать подписи строк и кнопки чтения из текущего состояния. */
     fun refresh() {
         // Строка словаря стоит внизу, и её состояние живёт в своём окне: без
         // этого она говорила бы «выключен» и после включения.
-        dictRowView?.text = withHintText(ctx.getString(R.string.dict_row), dictValue())
+        dictRowView?.let { setRowText(it, withHintText(ctx.getString(R.string.dict_row), dictValue())) }
         val p = host.playerOrNull()
         val voices = p?.voices ?: emptyList()
         // 24.10.2026: список голосов спрашиваем В СТОРОНЕ. Прежде его спрашивали
@@ -467,35 +483,42 @@ class VoicePicker(
         }
         val voiceText = voiceText(voices, pkg, host.currentVoice())
 
-        engineRow.text = ctx.getString(R.string.voice_row_value, ctx.getString(R.string.voice_engine_row), engineName)
-        langRow.text = ctx.getString(R.string.voice_row_value, ctx.getString(R.string.voice_lang_row), langText)
-        voiceRow.text = ctx.getString(R.string.voice_row_value, ctx.getString(R.string.voice_voice_row), voiceText)
+        setRowText(engineRow, ctx.getString(R.string.voice_row_value, ctx.getString(R.string.voice_engine_row), engineName))
+        setRowText(langRow, ctx.getString(R.string.voice_row_value, ctx.getString(R.string.voice_lang_row), langText))
+        setRowText(voiceRow, ctx.getString(R.string.voice_row_value, ctx.getString(R.string.voice_voice_row), voiceText))
         if (target == Target.MAIN) {
             // 29.10.2026: ручной способ чтения этой пары. Строка всегда на виду —
             // иначе из файлового способа некуда вернуться.
             val way = host.readWay()
-            readWayRow.text = ctx.getString(
-                R.string.voice_row_value, ctx.getString(R.string.read_way_row), ReadWay.label(way)
+            setRowText(
+                readWayRow,
+                ctx.getString(R.string.voice_row_value, ctx.getString(R.string.read_way_row), ReadWay.label(way)),
             )
             // Пауза между предложениями имеет смысл только в файловом способе:
             // при чтении голосом движка паузы ставит сам движок.
             pauseRow.visibility = if (way == ReadWay.FILE) View.VISIBLE else View.GONE
             if (way == ReadWay.FILE) {
-                pauseRow.text = ctx.getString(
-                    R.string.voice_row_value,
-                    ctx.getString(R.string.pause_keep_title),
-                    pauseKeepLabel(),
+                setRowText(
+                    pauseRow,
+                    ctx.getString(
+                        R.string.voice_row_value,
+                        ctx.getString(R.string.pause_keep_title),
+                        pauseKeepLabel(),
+                    ),
                 )
             }
         }
         if (target == Target.MAIN) {
             // На экране подпись короткая — строка делится с «Читать»; всё
             // состояние уходит в описание для диктора, и он читает его целиком.
-            replyRow.text = ctx.getString(R.string.voice_reply_row)
-            replyRow.contentDescription = ctx.getString(
-                R.string.voice_row_value,
-                ctx.getString(R.string.voice_reply_row),
-                replyValueText(),
+            setRowText(replyRow, ctx.getString(R.string.voice_reply_row))
+            setRowDesc(
+                replyRow,
+                ctx.getString(
+                    R.string.voice_row_value,
+                    ctx.getString(R.string.voice_reply_row),
+                    replyValueText(),
+                ),
             )
             // Галочка переключается и из окна «Реплики» — состояние берём из
             // настроек, а не из нажатия.

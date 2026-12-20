@@ -65,6 +65,11 @@ class CatalogActivity(private val act: SectionActivity) {
          *  в голосовом поиске (долгое нажатие «Каталоги»). */
         const val EXTRA_VOICE_SEARCH = "extra_voice_search"
 
+        /** 16.12.2026: полка прислала имя серии («Найти серию в каталоге» — когда
+         *  лента серии не известна, потому что книгу качали не пачкой). Каталог
+         *  сам вводит это слово в поиск, как только лента даст поисковый шаблон. */
+        const val EXTRA_SERIES_QUERY = "extra_series_query"
+
         /** Пауза перед переносом диктора на первую строку ленты (08.10.2026):
          *  базовая часть плюс время на чтение сводки, знаков × этот множитель. */
         private const val FEED_FOCUS_BASE_MS = 900L
@@ -171,6 +176,8 @@ class CatalogActivity(private val act: SectionActivity) {
      *  лента станет поисковой (searchTemplate), и сами стартуем голосовой поиск.
      *  Сбрасывается, как только флаг отработан или искать стало негде. */
     private var pendingVoiceSearch = false
+    // Слово поиска, пришедшее с полки («Найти серию в каталоге»).
+    private var pendingSeriesQuery: String? = null
 
     /** msg3052/3055/3057: это окно открыто долгим нажатием «Каталоги» С ПОЛКИ —
      *  транзит ради голосового поиска. Живёт весь срок окна (в отличие от
@@ -323,6 +330,8 @@ class CatalogActivity(private val act: SectionActivity) {
         // искать негде — в корне «Мои каталоги»). Микрофон сам не включаем.
         transitFromShelf = intent?.getBooleanExtra(EXTRA_VOICE_SEARCH, false) == true
         pendingVoiceSearch = transitFromShelf
+        pendingSeriesQuery = intent?.getStringExtra(EXTRA_SERIES_QUERY)?.takeIf { it.isNotBlank() }
+        if (pendingSeriesQuery != null) binding.root.post { maybeVoiceSearchAfterEntry() }
         if (pendingVoiceSearch) binding.root.post { maybeVoiceSearchAfterEntry() }
     }
 
@@ -564,7 +573,7 @@ class CatalogActivity(private val act: SectionActivity) {
             // каталога; старт возьмёт на себя fetchFirst (лента всё ещё верхняя).
             if (s == null || !s.loadedOnce) return
             pendingVoiceSearch = false
-            if (s.searchTemplate != null) delayedSearchPanel(s)
+            if (s.searchTemplate != null) { delayedSearchPanel(s); maybeSeriesSearch(s) }
             return
         }
         if (cur == null) {
@@ -591,6 +600,16 @@ class CatalogActivity(private val act: SectionActivity) {
      *  слово из прочитанного объявления, а не его фраза. Теперь авто-старт
      *  открывает обычную панель поиска (как нажатие 🔍), а микрофон включается
      *  кнопкой рядом — когда владелец сам готов говорить. */
+    /** Поиск по имени серии, которое прислала полка: стартует, только когда
+     *  лента загрузилась и умеет искать. Молча не срабатывает второй раз. */
+    private fun maybeSeriesSearch(s: FeedSession) {
+        val q = pendingSeriesQuery ?: return
+        if (s.searchTemplate == null) return
+        pendingSeriesQuery = null
+        Diag.log(act, "opds", "поиск серии с полки: «$q»")
+        searchWith(s, q)
+    }
+
     private fun delayedSearchPanel(s: FeedSession) {
         binding.root.postDelayed({
             if (currentFeedSession() === s) openSearchPanel(focusField = true)
@@ -1229,7 +1248,7 @@ class CatalogActivity(private val act: SectionActivity) {
                         // панель поиска сами (msg4917: раньше стартовал микрофон).
                         if (pendingVoiceSearch) {
                             pendingVoiceSearch = false
-                            if (s.searchTemplate != null) delayedSearchPanel(s)
+                            if (s.searchTemplate != null) { delayedSearchPanel(s); maybeSeriesSearch(s) }
                         }
                     }
                 }.onFailure { e ->
@@ -1785,15 +1804,11 @@ class CatalogActivity(private val act: SectionActivity) {
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     setPadding(dp(12), dp(8), dp(12), dp(8))
                     setOnClickListener {
-                        if (fmt != null) {
-                            downloadFormat(b, fmt)
-                        } else {
-                            // Формата по умолчанию нет — сообщаем и показываем список (#45).
-                            vibrate(60)
-                            val avail = b.downloads.map { it.label }.joinToString(", ")
-                            toast(getString(R.string.catalog_no_fmt, fmtLabel, avail))
-                            showFormatDialog(b, getString(R.string.catalog_pick_fmt_dialog))
-                        }
+                        // Здесь fmt всегда НЕ null: ветку «читаемого формата нет»
+                        // берёт на себя окно выше (1788), а прежняя проверка внутри
+                        // стала мёртвым кодом после переезда выбора формата в
+                        // pickReadableFormat (14.12.2026).
+                        downloadFormat(b, fmt)
                     }
                     // msg5161: долгий тап — все форматы, какие есть у книги на
                     // сайте, чтобы выбрать руками. Короткий тап остаётся прежним
@@ -2073,7 +2088,7 @@ class CatalogActivity(private val act: SectionActivity) {
         val ahead = (if (DownloadService.running) 1 else 0) + DownloadService.queuedBatches
         DownloadService.startBatch(act, feedUrl, DownloadStore.safeName(fallbackName), kind)
         if (ahead > 0) {
-            toast(act.resources.getQuantityString(R.plurals.catalog_batch_queued, ahead, ahead))
+            toast(act.qtyPlural(R.plurals.catalog_batch_queued, ahead))
         }
     }
 

@@ -23,6 +23,8 @@ import android.util.Log
  * adb shell am broadcast -a com.cuber.bookvoice.TEST.read
  * adb shell am broadcast -a com.cuber.bookvoice.TEST.pause
  * adb shell am broadcast -a com.cuber.bookvoice.TEST.state
+ * adb shell am broadcast -a com.cuber.bookvoice.TEST.route
+ * adb shell am broadcast -a com.cuber.bookvoice.TEST.route --ez fake true
  * ```
  *
  * ВАЖНО, ЧЕГО ЗДЕСЬ НЕТ И НЕ ДОЛЖНО БЫТЬ: команд, которые чистят библиотеку,
@@ -119,6 +121,32 @@ class TestHooks : BroadcastReceiver() {
                 )
             }
 
+            ACTION_ROUTE -> {
+                // КУДА ИДЁТ ЗВУК ЧТЕНИЯ (18.12.2026, жалоба двух тестеров на
+                // bluetooth). Одна строка отвечает на всё, чего не хватало в их
+                // журналах: слушает ли читалка перемены маршрута, какие внешние
+                // выходы система видит, стоит ли галочка «становиться на паузу без
+                // наушников» и идёт ли чтение.
+                //
+                // `--ez fake true` — пройти наш путь остановки НАМЕРЕННО, как при
+                // настоящей потере гарнитуры: на эмуляторе bluetooth-аудио нет, а
+                // проверять надо именно нашу часть (слушатель навешен, галочка
+                // учтена, чтение встаёт).
+                Diag.mirrorToLogcat = true
+                val on = app.getSharedPreferences("reader", Context.MODE_PRIVATE)
+                    .getBoolean(MainActivity.KEY_PAUSE_HEADSET, true)
+                Diag.log(
+                    app, "route",
+                    "самопроверка: ${HeadsetWatch.status(app)}; галочка «останавливать чтение без наушников» " +
+                        (if (on) "включена" else "снята") + "; чтение " +
+                        (if (ReaderEngine.playing) "идёт" else "стоит"),
+                )
+                if (intent.getBooleanExtra("fake", false)) {
+                    Diag.log(app, "route", "самопроверка: притворяюсь, что звук ушёл в динамик")
+                    ReaderEngine.testRouteLost()
+                }
+            }
+
             ACTION_LIB -> {
                 // ВЫГРУЗИТЬ СПИСОК БИБЛИОТЕКИ В LOGCAT (29.10.2026, просьба Сержа:
                 // «проверь, все ли книги из папки в библиотеке»). library.json лежит
@@ -156,8 +184,99 @@ class TestHooks : BroadcastReceiver() {
                 AllFiles.openSettings(app)
             }
 
+            // ЧТО СЛЫШИТ ДИКТОР НА ЭКРАНЕ (16.12.2026). Обходим показанное окно и
+            // пишем по строке на каждый доступный узел: текст, роль, состояние
+            // тумблера, заголовок ли это и СОСТОЯНИЕ РАСКРЫТИЯ (нужно для
+            // сворачиваемых серий на полке). Наружу отдаём журналом: `uiautomator
+            // dump` ни пояснений, ни раскрытия не показывает, а на телефоне Сержа
+            // он ещё и рвёт доступность TalkMan.
+            ACTION_A11Y -> {
+                val a = SectionActivity.live?.get()
+                if (a == null) {
+                    Diag.log(app, "test", "экрана нет — окно-секция не показано")
+                    return
+                }
+                a.runOnUiThread {
+                    val root = a.window?.decorView
+                    if (root == null) {
+                        Diag.log(app, "test", "нет decorView — экран не готов")
+                        return@runOnUiThread
+                    }
+                    Diag.mirrorToLogcat = true
+                    Diag.log(app, "a11y", "экран: ${a.javaClass.simpleName}")
+                    walkA11y(app, root, 0)
+                }
+            }
+
             else -> Diag.log(app, "test", "неизвестная команда: ${intent.action}")
         }
+    }
+
+    /** Рекурсивный обход ради [ACTION_A11Y]: узлы идут в порядке обхода диктора. */
+    private fun walkA11y(ctx: Context, v: android.view.View, depth: Int) {
+        if (v.visibility != android.view.View.VISIBLE) return
+        // Узел берём через compat: платформенные `obtain(View)` и `recycle()`
+        // устарели (с Android 13 узлы собирает сборщик мусора, вручную их не
+        // освобождать), а сам обход только читает, что увидел бы диктор.
+        val node = androidx.core.view.accessibility.AccessibilityNodeInfoCompat.obtain(v)
+        val info = node.unwrap()
+        v.onInitializeAccessibilityNodeInfo(info)
+        if (node.isImportantForAccessibility) {
+            val cls = node.className?.toString()?.substringAfterLast('.') ?: "view"
+            val text = node.text?.toString()?.replace("\n", " ⏎ ")
+            val hint = node.hintText?.toString()
+            Diag.log(
+                ctx, "a11y",
+                "  ".repeat(depth) + "$cls: ${text ?: node.contentDescription ?: "—"}" +
+                    (if (hint.isNullOrEmpty()) "" else " | пояснение: $hint") + flagsOf(node),
+            )
+        }
+        if (v is android.view.ViewGroup) {
+            for (i in 0 until v.childCount) walkA11y(ctx, v.getChildAt(i), depth + 1)
+        }
+    }
+
+    /** Флаги узла словами: включено/выключено, нажимается, заголовок, развернуто.
+     *  Всё читаем через compat — он же и расставляет состояние раскрытия
+     *  (см. `applyExpandedState` в A11y.kt), и сам решает, что доступно на этой
+     *  версии Android: `isHeading` там появился в API 28, `expandedState` — в 36. */
+    private fun flagsOf(node: androidx.core.view.accessibility.AccessibilityNodeInfoCompat): String {
+        val sb = StringBuilder()
+        if (node.isCheckable) {
+            // Булев `isChecked` устарел и в платформе, и в compat: состояние
+            // галочки теперь трёхзначное (выключено / включено / частично).
+            when (node.checked) {
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.CHECKED_STATE_TRUE ->
+                    sb.append(" [включено]")
+                androidx.core.view.accessibility.AccessibilityNodeInfoCompat.CHECKED_STATE_PARTIAL ->
+                    sb.append(" [частично]")
+                else -> sb.append(" [выключено]")
+            }
+        }
+        if (node.isClickable) sb.append(" [нажимается]")
+        if (node.isHeading) sb.append(" [заголовок]")
+        var state = node.expandedState
+        if (state == androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXPANDED_STATE_UNDEFINED) {
+            // До Android 16 старый булев флаг мог быть проставлен не через compat.
+            state = runCatching {
+                val m = android.view.accessibility.AccessibilityNodeInfo::class.java
+                    .getMethod("isExpanded")
+                if (m.invoke(node.unwrap()) == true)
+                    androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXPANDED_STATE_FULL
+                else androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXPANDED_STATE_COLLAPSED
+            }.getOrDefault(state)
+        }
+        when (state) {
+            // Значения констант: COLLAPSED=1, PARTIAL=2, FULL=3 — берём именами,
+            // а не числами (наугад угаданная цифра показала бы обратное).
+            androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXPANDED_STATE_FULL ->
+                sb.append(" [развернуто]")
+            androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXPANDED_STATE_COLLAPSED ->
+                sb.append(" [свернуто]")
+            androidx.core.view.accessibility.AccessibilityNodeInfoCompat.EXPANDED_STATE_PARTIAL ->
+                sb.append(" [развернуто частично]")
+        }
+        return sb.toString()
     }
 
     companion object {
@@ -172,5 +291,7 @@ class TestHooks : BroadcastReceiver() {
         const val ACTION_GOTO = "com.cuber.bookvoice.TEST.goto"
         const val ACTION_ALLFILES = "com.cuber.bookvoice.TEST.allfiles"
         const val ACTION_LIB = "com.cuber.bookvoice.TEST.lib"
+        const val ACTION_A11Y = "com.cuber.bookvoice.TEST.a11y"
+        const val ACTION_ROUTE = "com.cuber.bookvoice.TEST.route"
     }
 }

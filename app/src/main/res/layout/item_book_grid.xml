@@ -40,6 +40,23 @@
             android:scaleType="centerCrop" />
 
         <TextView
+            android:id="@+id/tvCardSeries"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_margin="6dp"
+            android:background="@drawable/cover_progress_bg"
+            android:importantForAccessibility="no"
+            android:paddingStart="7dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="7dp"
+            android:paddingBottom="2dp"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/tvCardProgress"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

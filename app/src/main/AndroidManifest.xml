@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Вибро-подсказка при командах с гарнитуры (видно даже слепому,
          когда TalkBack молчит). -->
@@ -90,13 +91,18 @@
          читалка не шлёт, риск принимаем ради совместимости с каталогами. -->
     <!-- BookVoiceApp = глобальный сторож падений: пишет стек краха в diag.log
          перед смертью приложения (см. класс). Прописан здесь, чтобы onCreate
-         сработал до первой Activity/Service. -->
+         сработал до первой Activity/Service.
+         Предсказуемый жест «назад» (Android 13+): окна читалки построены на
+         onBackPressedDispatcher, и без этого флага на Android 13-15 система
+         подсовывает старый системный жест. На прежних версиях атрибут просто не
+         читается, поэтому tools:targetApi вместо отключения проверки. -->
     <application
         android:name=".BookVoiceApp"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
+        tools:targetApi="33"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
@@ -326,6 +332,17 @@
                 <action android:name="com.cuber.bookvoice.TEST.log" />
                 <action android:name="com.cuber.bookvoice.TEST.goto" />
                 <action android:name="com.cuber.bookvoice.TEST.allfiles" />
+                <!-- 18.12.2026: эти две команды в коде есть (TestHooks.ACTION_LIB и
+                     ACTION_A11Y), а в фильтре их не было — значит широковещательный
+                     запрос долетал до системы и молча отбрасывался. Без них нельзя
+                     проверить полку и то, что реально видит диктор. -->
+                <action android:name="com.cuber.bookvoice.TEST.lib" />
+                <action android:name="com.cuber.bookvoice.TEST.a11y" />
+                <!-- 18.12.2026: куда идёт звук чтения (жалоба тестеров на паузу при
+                     отключении bluetooth). Правило из AGENTS.md: завёл действие в
+                     TestHooks — внеси его и сюда, иначе команда долетает до системы и
+                     молча отбрасывается. -->
+                <action android:name="com.cuber.bookvoice.TEST.route" />
             </intent-filter>
         </receiver>
 

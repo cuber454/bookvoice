@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Монохромный слой адаптивной иконки (18.12.2026). Нужен для «тематических
+     значков»: на Android 13+ лаунчер может перекрасить иконку под обои, а без
+     этого слоя на Android 16 QPR2+ он сам тонует цветную картинку, и значок
+     выглядит чужеродным (об этом же говорит подсказка линта
+     MonochromeLauncherIcon).
+
+     Рисунок — тот же символ книги, что в drawable/ic_launcher.xml, только белым
+     силуэтом: лаунчер сам красит его цветом темы, поэтому цвета здесь не задают
+     смысл, важна форма. Глиф вписан в безопасную зону 66 из 108 точек. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="1.4"
+        android:scaleY="1.4"
+        android:translateX="20.4"
+        android:translateY="20.4">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M12,8 L36,8 A4,4 0 0 1 40,12 L40,36 A4,4 0 0 1 36,40 L14,40 A4,4 0 0 1 10,36 L10,12 A4,4 0 0 1 12,8 Z M14,14 L14,34 L34,34 L34,14 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M18,19 L30,19 L30,22 L18,22 Z M18,25 L30,25 L30,28 L18,28 Z M18,31 L26,31 L26,34 L18,34 Z" />
+    </group>
+</vector>

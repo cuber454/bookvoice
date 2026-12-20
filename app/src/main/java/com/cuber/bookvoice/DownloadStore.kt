@@ -244,13 +244,25 @@ object DownloadStore {
     /** Подпапка ([name]) внутри [parent] (parent — uri документа-папки дерева;
      *  сам tree-uri понимают некоторые провайдеры как корень) — существующая по
      *  имени или свежесозданная. null — не вышло. */
+    /** Кэш путей созданных папок: «родитель|имя» → документ (см. [ensureChildDir]). */
+    private val dirCache = java.util.concurrent.ConcurrentHashMap<String, Uri>()
+
     private fun ensureChildDir(ctx: Context, tree: Uri, parent: Uri, name: String): Uri? {
-        findChildDoc(ctx, tree, parent, name, dirs = true)?.let { return it }
+        // Папки держим в памяти процесса (17.12.2026, журнал Сержа): внешний накопитель
+        // отвечает списком детей из MediaStore, и свежесозданная папка появляется в нём
+        // НЕ сразу. Без кэша вторая книга той же серии не нашла свою папку через
+        // сорок секунд после первой и создала «Travel Story. Километры приключений (1)».
+        val cacheKey = parent.toString() + "|" + name
+        dirCache[cacheKey]?.let { return it }
+        findChildDoc(ctx, tree, parent, name, dirs = true)?.let {
+            dirCache[cacheKey] = it
+            return it
+        }
         return runCatching {
             DocumentsContract.createDocument(
                 ctx.contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, name,
             )
-        }.getOrNull()
+        }.getOrNull()?.also { dirCache[cacheKey] = it }
     }
 
     /** Ребёнок папки [parent] с именем [name]: папка ([dirs] = true) или файл

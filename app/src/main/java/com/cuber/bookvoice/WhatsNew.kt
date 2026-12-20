@@ -247,6 +247,48 @@ object WhatsNew {
             R.string.whats_new_260_5,
             R.string.whats_new_260_6,
         ),
+        // 0.9.3 (17.12.2026): серии на полке — сворачиваемые группы, режим «только
+        // серии» и сортировка «серии наверху», докачка недостающих с ленты серии,
+        // память убранного и предложение следующей книги серии в конце чтения.
+        261 to listOf(
+            R.string.whats_new_261_1,
+            R.string.whats_new_261_2,
+            R.string.whats_new_261_3,
+            R.string.whats_new_261_4,
+            R.string.whats_new_261_5,
+            R.string.whats_new_261_6,
+        ),
+        262 to listOf(
+            R.string.whats_new_262_1,
+            R.string.whats_new_262_2,
+            R.string.whats_new_262_3,
+            R.string.whats_new_262_4,
+        ),
+        263 to listOf(
+            R.string.whats_new_263_1,
+            R.string.whats_new_263_2,
+            R.string.whats_new_263_3,
+        ),
+        264 to listOf(
+            R.string.whats_new_264_1,
+            R.string.whats_new_264_2,
+            R.string.whats_new_264_3,
+        ),
+        265 to listOf(
+            R.string.whats_new_265_1,
+            R.string.whats_new_265_2,
+            R.string.whats_new_265_3,
+        ),
+        // 0.9.8 (20.12.2026): падение раздела «Библиотека и скачанные» из-за
+        // `%1 запись` в plurals — жило с 0.9.3 и отнимало настройки у всякого, кто
+        // убирал книги с полки. Плюс общий склонитель, который не роняет экран.
+        266 to listOf(
+            R.string.whats_new_266_1,
+            R.string.whats_new_266_2,
+            R.string.whats_new_266_3,
+            R.string.whats_new_266_4,
+            R.string.whats_new_266_5,
+        ),
     )
 
     private fun prefs(c: Context): SharedPreferences =

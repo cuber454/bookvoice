@@ -498,11 +498,11 @@
          «Настройки»/«Настройки скачивания» намеренно: на слух пункты различаются
          с первого слова. -->
     <string name="settings_program">Настройки программы</string>
-    <string name="auto_start_title">Автоматически читать при открытии книги</string>
+    <string name="auto_start_title">Начинать чтение при открытии книги</string>
     <!-- 30.09.2026: сюда переехало то, что раньше стояло отдельной галочкой
          «Сообщать, если книга открывается долго» (msg2685): о долгом открытии
          книга теперь говорит всегда, а галочки в разделе «Чтение» стало меньше. -->
-    <string name="auto_start_hint">Если книга большая и открывается долго, приложение скажет об этом голосом.</string>
+    <string name="auto_start_hint">Открыл книгу — она начинает читаться сама. Если книга большая и открывается долго, читалка скажет об этом голосом и начнёт, когда будет готова.</string>
     <string name="long_load_speech">Книга большая, открывается. Подожди немного</string>
     <!-- msg3142: для PDF слова честнее — пока идёт разбор, мы именно извлекаем
          текст из файла. -->
@@ -510,14 +510,9 @@
     <!-- 30.09.2026 (просьба Сержа: «по-простому, человеческим языком»): эти пять
          галочек показываются, когда в строке выбора взят «свой выбор». Ни «тапа»,
          ни «перехода» здесь больше нет — вместо них «ткнул», «выбрал», «нашёл». -->
-    <string name="tap_to_play_title">Читать сразу, когда дважды ткнул в предложение</string>
-    <string name="toc_play_title">Читать сразу, когда выбрал главу в оглавлении</string>
-    <string name="bm_play_title">Читать сразу, когда выбрал закладку</string>
-    <string name="search_play_title">Читать сразу, когда нашёл слово поиском</string>
     <!-- 0.4.74: шаги по книге кнопками и свайпами. Сергей: «на паузе должно
          начинать читать» — раньше из переходов читали только тап, оглавление,
          закладка и поиск, а кнопки «глава/абзац/предложение» молчали. -->
-    <string name="nav_play_title">Читать сразу, когда листаю главы, абзацы и предложения</string>
     <!-- Диагностический лог -->
     <string name="diag_send">Отправить лог</string>
     <string name="diag_clear">🧹 Очистить лог</string>
@@ -583,7 +578,7 @@
          подсветка фразы и цвет кнопок. -->
     <string name="settings_group_appearance">Внешний вид</string>
     <string name="settings_group_reader">Экран книги</string>
-    <string name="settings_group_start">Управление</string>
+    <string name="settings_group_start">Кнопки и жесты</string>
     <string name="settings_group_library">Библиотека и скачанные</string>
     <string name="settings_group_diag">Разное</string>
     <!-- Скрытый раздел настроек (06.10.2026): появляется в корне, только когда
@@ -598,10 +593,10 @@
     <string name="settings_group_voice_hint">Голос, скорость и прямая речь</string>
     <string name="settings_group_reading_hint">Начало чтения, переходы, паузы, остановки, листание</string>
     <string name="settings_group_appearance_hint">Шрифт, контраст, подсветка фразы и цвет кнопок</string>
-    <string name="settings_group_reader_hint">Что показывать в книге, разбор книги и системные кнопки</string>
-    <string name="settings_group_start_hint">Жесты, кнопки, гарнитура, стартовый экран</string>
+    <string name="settings_group_reader_hint">Экран чтения книги, разбор книги и системные кнопки</string>
+    <string name="settings_group_start_hint">Свайпы, кнопки на экране, гарнитура, прыжок, долгое нажатие</string>
     <string name="settings_group_library_hint">Папка книг, фильтры полки, скачивание, копии, синхронизация</string>
-    <string name="settings_group_diag_hint">Обновления и журнал</string>
+    <string name="settings_group_diag_hint">Обновления, журнал, словарь, сон и стартовый экран</string>
     <string name="settings_group_experiment_hint">Очередь фраз, пометки движка и проба движка</string>
     <!-- Варианты руки «по одной фразе» в экспериментальных настройках (06.10.2026):
          «авто» — по пометке пары «движок + голос» (см. SpeechPlayer.directAhead). -->
@@ -631,12 +626,12 @@
          если от одной части пострадает конкретная книга. Снял галочку — книга
          разберётся заново (отпечаток настроек в кэше другой). -->
     <string name="settings_parse_title">Разбор книги</string>
-    <string name="settings_parse_hint">«как в файле» — ровно то, что в книге; «правила» — убрать мусорные строки, склеить рваные и найти главы. Сейчас: %1$s</string>
+    <string name="settings_parse_hint">Как делить книгу на части и чистить текст. Сейчас: %1$s</string>
     <string name="settings_parse_file">Как в файле</string>
-    <string name="settings_parse_rules">Правила</string>
+    <string name="settings_parse_rules">Очищенный текст</string>
     <string name="settings_parse_changed">Разбор книги: %1$s. Книги разберутся заново при следующем открытии</string>
     <string name="parse_mode_file">как в файле</string>
-    <string name="parse_mode_rules">правила</string>
+    <string name="parse_mode_rules">очищенный текст</string>
     <string name="experiment_parse_junk">Разбор: убирать мусорные строки</string>
     <string name="experiment_parse_junk_hint">одинокий номер страницы, «стр. 12», линейка из чёрточек, «скачано с…», строка только из ссылки или doi. Работает во всех книгах, не только в PDF</string>
     <string name="experiment_parse_merge">Разбор: склеивать рваные строки</string>
@@ -823,7 +818,7 @@
     <string name="btn_action_long_title">%1$s: долгое нажатие</string>
     <!-- msg5707: галочка показа кнопки. Названа местом, а не действием:
          действие и так в двух строках ниже, рядом с ней. -->
-    <string name="btn_visible_title">%1$s кнопка: видна</string>
+    <string name="btn_visible_title">%1$s кнопка</string>
     <string name="btn_pos_top_left">верхняя левая</string>
     <string name="btn_pos_top_right">верхняя правая</string>
     <string name="btn_pos_bottom_left">нижняя левая</string>
@@ -845,8 +840,6 @@
          в двух разделах вперемешку, а гарнитура — ещё и на третьем уровне.
          Заголовки внутри подраздела служат картой: подсказка серая и мелкая,
          заголовок — крупнее и жирный, на слух они тоже разные. -->
-    <string name="controls_group_title">Кнопки и жесты</string>
-    <string name="controls_group_hint">Свайпы, кнопки, гарнитура, прыжок</string>
     <!-- 30.09.2026: заголовков внутри раздела «Чтение» больше нет. Сначала убран
          «Звук и стыки» (Серж: «дурацкая формулировка, вообще убирай»), потом по
          его же слову «заголовки убираем отсюда» — «Старт и переходы»,
@@ -858,13 +851,6 @@
          Слова здесь простые нарочно (просьба Сержа: «по-простому, больше
          человеческим языком»): нет ни «тапа», ни «перехода» — вместо них
          «ткнул в текст», «выбрал место». -->
-    <string name="jump_play_title">Читать сразу, когда выбрал место</string>
-    <string name="jump_play_dialog">В каких случаях читать сразу</string>
-    <string name="jump_play_all">Всегда</string>
-    <string name="jump_play_tap_toc">Когда ткнул в текст или выбрал главу</string>
-    <string name="jump_play_none">Никогда</string>
-    <string name="jump_play_custom">Свой выбор</string>
-    <string name="jump_play_detail">Выбрать каждый случай отдельно</string>
     <string name="controls_section_swipes">Свайпы</string>
     <string name="controls_section_buttons">Кнопки на экране</string>
     <string name="controls_section_headset">Кнопки гарнитуры</string>
@@ -936,12 +922,17 @@
     <!-- Конструктор экрана чтения (#58): какие элементы показывать в читалке.
          30.09.2026: подсказка сказана коротко (Серж: «Галочка — элемент видно,
          без галочки — спрятан»), а заголовки внутри подраздела убраны. -->
-    <string name="reader_group_hint">Переключатель включён — элемент видно, выключен — спрятан.</string>
+    <string name="reader_group_hint">Галочка включена — элемент видно, снята — спрятан.</string>
     <!-- 0.4.86 (msg7026): все галочки видимости собраны в один подраздел, а в
          разделе остаётся строка с числом спрятанного. -->
-    <string name="show_group_title">Что показывать в книге</string>
-    <string name="show_group_all">всё показано</string>
-    <string name="show_group_hidden">скрыто %1$d</string>
+    <string name="jump_play_check">Читать сразу, когда выбрал место</string>
+    <string name="jump_play_hint">Открыл оглавление, закладку, нашёл слово поиском или листаешь главы — чтение начинается само. Снято — книга ждёт кнопки «Читать».</string>
+    <string name="lib_tab_row">Вкладка „%1$s“</string>
+    <string name="reader_bars_now">Сейчас: %1$s</string>
+    <string name="reader_bars_intro">Системные кнопки — «назад», «домой», «недавние». Здесь решаем, когда прятать их на экране книги. Выбери один способ.</string>
+    <string name="show_group_title">Экран чтения книги</string>
+    <string name="show_group_all">всё видно</string>
+    <string name="show_group_hidden">скрыто элементов: %1$d</string>
     <!-- 0.4.86 (msg7026): пометка в строке действия: кнопка спрятана, а действие
          настраивается здесь. Нужна потому, что галочка «видна» уехала в другой
          подраздел, и без пометки связь потерялась бы. -->
@@ -953,7 +944,7 @@
     <!-- 12.11.2026: что писать в строке места (PlaceLine). Серж попросил вернуть
          номер предложения, но чтобы это был ВЫБОР, а не возврат навсегда. -->
     <string name="place_line_title">Строка места: что писать</string>
-    <string name="place_line_both">Глава и предложение</string>
+    <string name="place_line_both">Глава, предложение и процент главы</string>
     <string name="place_line_chapter">Только глава</string>
     <string name="ui_stats_title">Строка «Прочитано, осталось»</string>
     <!-- 11.12.2026 (просьба Сержа: «как аудиокнига — спрятать текст»): галочка
@@ -1131,14 +1122,12 @@
          «Разделитель». Правило про абзац из одного предложения живёт в коде
          (ParagraphView.sentenceCount): такое слово на каждой строке сборников
          анекдотов было шумом. -->
-    <string name="line_names_title">Названия строк в тексте</string>
     <!-- 30.09.2026 (поправка Сержа к этой же правке): слова «Абзац» и
          «Разделитель» произносит ЭКРАННЫЙ диктор при обходе текста (они стоят
          в описании узла, см. ParagraphView), а не голос чтения: прежде в тексте
          было просто «Диктор говорит», и это читалось как «скажет синтезатор».
          Серж просил ещё и покороче, чтобы понял простой человек, — поэтому
          осталось два коротких предложения без пояснений, зачем эти слова. -->
-    <string name="line_names_hint">«Абзац» и «Разделитель» говорит экранный диктор, когда ты идёшь по тексту, а не голос чтения. Не нужно — выключи.</string>
 
     <string name="start_screen_title">Стартовый экран</string>
     <string name="start_screen_dialog">При открытии приложения показывать</string>
@@ -1382,7 +1371,7 @@
 
     <!-- 0.3.42: вкладки библиотеки — порядок и видимость (#97) -->
     <string name="lib_tabs_hint">Фильтры сверху полки: «Читаю», «Новые», «Прочитанные», «Все». Кнопка вкладки открывает действия. Вкладку «Все» скрыть нельзя.</string>
-    <string name="lib_tabs_visible">показана</string>
+    <string name="lib_tabs_visible">видна</string>
     <string name="lib_tabs_hidden">скрыта</string>
     <string name="lib_tabs_dialog">Вкладка «%1$s»</string>
     <string name="lib_tabs_up">Передвинуть выше</string>
@@ -1445,9 +1434,9 @@
          строк таймера сна; по умолчанию панель показывается. Подсказки звучат
          в момент выбора: они объясняют, как вернуть панель. -->
     <string name="reader_bars_title">Системные кнопки</string>
-    <string name="reader_bars_show">показывать</string>
-    <string name="reader_bars_reading">скрывать во время чтения</string>
-    <string name="reader_bars_book">скрывать, пока открыта книга</string>
+    <string name="reader_bars_show">Показывать всегда</string>
+    <string name="reader_bars_reading">Скрывать, пока читает</string>
+    <string name="reader_bars_book">Скрывать, пока открыта книга</string>
     <string name="reader_bars_hint_reading">Панель вернётся сама, когда чтение остановится.</string>
     <string name="reader_bars_hint_book">Вернуть панель — смахивание от нижнего края вверх. Выйти из книги можно кнопкой «Выход».</string>
 
@@ -1638,7 +1627,6 @@
     <string name="shelf_dead_one_no">Оставить</string>
     <!-- 0.3.42: отмена перехода — меню «⋮ Ещё» в читалке (#101) -->
     <string name="reader_more_cd">Ещё</string>
-    <string name="ui_more_title">Кнопка «Ещё»</string>
     <!-- 15.10.2026: РАЗБОР ОТКРЫТОЙ КНИГИ. Живёт ОДНИМ пунктом в меню «⋮»
          читалки (решение Сержа: «только в меню книги, когда на три точки
          нажимаешь», и «без нагромождения» — поэтому подменю, а не три пункта).
@@ -2033,4 +2021,102 @@
     <string name="dict_not_in_row">Между отмеченными словами есть пропуск — отметь и его, иначе правило не найдёт текст в книге</string>
     <string name="sel_action_dict">Добавить в словарь</string>
 
+    <string name="place_line_fraction">Предложение и сколько их в главе</string>
+    <string name="place_sentence_of">предложение %1$d из %2$d</string>
+    <string name="place_pct_chapter">%1$d%% главы</string>
+    <string name="reader_time_statistics_time">Прочитано ~%1$s, осталось ~%2$s</string>
+    <string name="series_head_reading">читаю книгу %1$s</string>
+    <string name="series_head_none">ещё не читали</string>
+    <string name="series_book_prefix">%1$s. %2$s</string>
+    <string name="series_mark_closed">▸</string>
+    <string name="series_mark_open">▾</string>
+    <string name="series_open_said">Развернуто, %1$s</string>
+    <string name="series_close_said">Свернуто, %1$s</string>
+    <string name="series_menu_title">Серия «%1$s»</string>
+    <string name="series_open_all">Развернуть все серии</string>
+    <string name="series_close_all">Свернуть все серии</string>
+    <string name="series_remove_all">Убрать серию с полки</string>
+    <string name="series_delete_files">Удалить серию вместе с файлами</string>
+    <string name="series_remove_ask">Убрать книги серии «%1$s» — %2$s — с полки? Файлы останутся на месте.</string>
+    <string name="series_delete_ask">Удалить книги серии «%1$s» — %2$s — вместе с файлами? Это не отменить.</string>
+    <string name="series_deleted_done">Удалено книг: %1$d, снято файлов: %2$d</string>
+    <string name="lib_series_groups_title">Собирать серии в группы</string>
+    <string name="lib_series_groups_hint">Серия из нескольких книг показана одной сворачиваемой строкой</string>
+    <plurals name="series_books">
+        <item quantity="one">%1$d книга</item>
+        <item quantity="few">%1$d книги</item>
+        <item quantity="many">%1$d книг</item>
+        <item quantity="other">%1$d книг</item>
+    </plurals>
+    <string name="series_open_all_short">Развернуть</string>
+    <string name="series_close_all_short">Свернуть</string>
+    <string name="series_open_all_one">Развернуть эту серию</string>
+    <string name="series_close_all_one">Свернуть эту серию</string>
+    <string name="series_all_opened">Развернуты все серии</string>
+    <string name="series_all_closed">Все серии свернуты</string>
+    <string name="series_remove_failed">Не удалось убрать ни одной книги серии</string>
+    <string name="series_badge">%1$s</string>
+    <string name="series_remove_title">Убрать серию с полки?</string>
+    <string name="series_delete_title">Удалить серию и файлы?</string>
+    <string name="series_ask_more">На полке вся серия — %1$s. Основная кнопка убирает всю серию целиком.</string>
+    <string name="series_ask_here">Только эти %1$s</string>
+    <string name="sort_series_top">Серии наверху</string>
+    <string name="lib_menu_only_series">Показывать: все книги или только серии</string>
+    <string name="lib_only_series_title">Что показывать на полке</string>
+    <string name="series_view_all">Все книги</string>
+    <string name="series_view_only">Только серии</string>
+    <string name="series_view_on">Показаны только серии</string>
+    <string name="series_view_off">Показаны все книги</string>
+    <string name="series_none_group">Без серии</string>
+    <string name="series_refill">Докачать недостающие книги серии</string>
+    <string name="series_refill_started">Качаю недостающие книги серии «%1$s»</string>
+    <string name="series_find_catalog">Найти серию в каталоге</string>
+    <string name="series_forget_read">Забыть, что эти книги читались</string>
+    <string name="series_forgotten">Забыто записей: %1$d</string>
+    <string name="catalog_batch_skip_read">Все книги списка ты уже читал и убрал: %1$d</string>
+    <string name="removed_log_title">Память убранного</string>
+    <string name="removed_log_hint">Чтобы докачка серии не возвращала прочитанное</string>
+    <string name="removed_log_clear">Очистить память убранного</string>
+    <string name="removed_log_cleared">Память убранного очищена</string>
+    <string name="removed_log_empty">Память убранного пуста</string>
+    <string name="book_end_next_msg">Книга «%1$s» дочитана. Следующая в серии «%2$s» — «%3$s».</string>
+    <string name="book_end_next_read">Читать следующую</string>
+    <string name="book_end_next_delete">Удалить и читать следующую</string>
+    <string name="next_series_title">Предлагать следующую книгу серии</string>
+    <string name="next_series_hint">В конце книги читалка спросит, читать ли следующую из этой же серии</string>
+
+    <plurals name="removed_log_count">
+        <item quantity="one">%1$d запись</item>
+        <item quantity="few">%1$d записи</item>
+        <item quantity="many">%1$d записей</item>
+        <item quantity="other">%1$d записей</item>
+    </plurals>
+    <string name="series_book_refill">Докачать книги серии «%1$s»</string>
+    <string name="series_book_find">Найти серию «%1$s» в каталоге</string>
+    <string name="whats_new_261_1">Серии на полке собираются в сворачиваемые группы: одна строка на серию, внутри книги идут по номеру серии, а не по алфавиту названий.</string>
+    <string name="whats_new_261_2">Долгое нажатие по серии: развернуть и свернуть все сразу, докачать недостающие книги, убрать или удалить всю серию разом — с одним вопросом на все книги.</string>
+    <string name="whats_new_261_3">Новая сортировка «Серии наверху» и режим «Только серии» в меню «Ещё»: на полке из двухсот книг видно список серий, а не искать их вслепую.</string>
+    <string name="whats_new_261_4">Книга помнит, из какой ленты серии она скачана, и по этой ленте докачивает недостающее. Если лента неизвестна, предлагается найти серию в каталоге — имя подставится в поиск само.</string>
+    <string name="whats_new_261_5">Прочитанное и удалённое при докачке обратно не приезжает; память убранного видна в настройках и стирается в один шаг. В конце книги читалка предлагает следующую из той же серии.</string>
+    <string name="whats_new_261_6">В строке места теперь процент главы, а общий процент остался на ползунке перемотки: двух одинаковых чисел на экране больше нет.</string>
+    <string name="whats_new_262_1">Полка с сериями больше не закрывается сама на Android 14 и 15: там читалка звала системный метод, который появился только в Android 16.</string>
+    <string name="whats_new_262_2">«Развернуть все серии» теперь раскрывает и те серии, где книги разных авторов: раньше такие группы оставались свёрнутыми.</string>
+    <string name="whats_new_262_3">Значок приложения умеет перекрашиваться под тему телефона: на Android 13+ лаунчер может сделать его одним цветом с остальными значками.</string>
+    <string name="whats_new_262_4">Читалка проверена на устаревшие системные вызовы и собрана без ошибок проверки: на старых Android она ведёт себя так же, как на новых.</string>
+    <string name="whats_new_263_1">Чтение встаёт на паузу, когда отключились bluetooth-наушники или колонка, даже если экран погас и книга читается без окна. Раньше пауза работала, только пока открыт экран читалки, и зависела от одного системного уведомления, которое приходит не для всех устройств.</string>
+    <string name="whats_new_263_2">Если звук перешёл в другое устройство — вторые наушники или колонку, — чтение не прерывается: оно там по-прежнему слышно.</string>
+    <string name="whats_new_263_3">В журнал теперь пишется, куда идёт звук: какое устройство отключилось, что осталось после него и почему чтение встало или не встало. Присылайте журнал, если пауза всё же не появилась.</string>
+    <string name="whats_new_264_1">Библиотека открывается быстрее, если книг много. Раньше при каждом показе полки серии пересчитывались пять раз подряд; теперь подсчёт один, а при переключении вкладки, возврате из книги и разворачивании серии он не повторяется вовсе. Медленная сортировка в режимах «по сериям» и «серии наверху» тоже ушла.</string>
+    <string name="whats_new_264_2">Меню серии — развернуть все серии, докачать недостающие, убрать или удалить серию — открывается сразу. Прежнее меню для каждой книги заново пересчитывало всю полку, и на двух тысячах записей это были секунды, а то и минута.</string>
+    <string name="whats_new_264_3">Серия, у которой известен адрес ленты, но не найдено название, больше не роняла полку и не получала заголовок «Без серии»: такие книги спокойно стоят в общем списке, а «Без серии» остаётся одной группой в конце.</string>
+    <string name="whats_new_265_1">Большая библиотека перестала подтормаживать в самых частых местах. Прокрутка списка, «развернуть все серии», смена сортировки и удаление серии пачкой: на полке в пять тысяч книг прежнее обновление списка стоило полсекунды на каждое движение, а убрать серию из шестидесяти книг быстрее шестнадцати секунд было нельзя. Теперь это доли секунды.</string>
+    <string name="whats_new_265_2">Книги не потеряются из-за оборванной записи. Список библиотеки теперь пишется временным файлом и заменяется целиком: если телефон вырубился посреди записи, на полке останется прежний список, а не пустота. Если файл всё же не читается, читалка пытается вернуть уцелевшие книги, откладывает испорченный в сторону и пишет об этом в журнал.</string>
+    <string name="lib_recovered">Список книг был повреждён — вернулено записей %1$d, испорченное отложено: %2$s</string>
+    <string name="lib_recovered_none">Список книг был повреждён — не прочиталось ни одной записи, испорченный файл отложен: %1$s</string>
+    <string name="whats_new_265_3">Падение теперь видно в журнале: раньше строка о нём обрезалась до 220 знаков вместе со стеком, и по присланному логу нельзя было понять, что именно упало. Теперь остаются причина и первые строки стека. Кнопка «Открыть книгу» больше не перебирает всю полку, если последняя книга пропала с диска.</string>
+    <string name="whats_new_266_1">Перестали падать настройки. У того, кто хоть раз убирал книгу с полки, раздел «Библиотека и скачанные» не открывался вовсе: приложение падало на склонении числа в строке про память убранного. Ошибка жила с 0.9.3 и ловилась только пальцем — теперь её нет, и такие же опечатки в других строках проверка ловит до сборки.</string>
+    <string name="whats_new_266_2">Число на экране больше не может стоить вам окна. Если какая-то подпись с количеством книг не соберётся, читалка покажет само число и напишет причину в журнал вместо падения: настройки, полка и меню серий остаются открытыми.</string>
+    <string name="whats_new_266_3">Настройки стали короче: убраны дубли и лишний уровень, «Управление» и «Кнопки и жесты» слились в один раздел, «Что показывать в книге» называется «Экран чтения книги», «Системные кнопки» вместо кручения по кругу стали подразделом с отметкой выбранного, а словарь, сон и стартовый экран ушли в «Разное».</string>
+    <string name="whats_new_266_4">Подписи переключателей починены на слух: кнопка больше не называется «видна», когда она выключена, вкладка называется вкладкой, число скрытых элементов сказано целиком, а переключатель говорит только «включено» или «выключено» — без перечитывания всей строки.</string>
+    <string name="whats_new_266_5">Кнопка «Назад» на полке, когда ты идёшь внутри развёрнутой серии, теперь сворачивает именно эту серию, а не приложение: список сминается до заголовка, фокус встаёт на него, и чтение не прерывается. На рабочий стол программа уходит тогда, когда сворачивать уже нечего.</string>
 </resources>

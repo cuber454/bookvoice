@@ -1389,8 +1389,13 @@ android {
         // 6) БЫСТРЫЙ СТАРТ: первая фраза после перехода, если по замеру движка она
         //    пишется дольше 2,5 с, режется по первой подходящей запятой — голова
         //    звучит почти сразу, хвост движок пишет, пока она играет.
-        versionCode = 260
-        versionName = "0.9.2"
+        // 266 (0.9.8, 20.12.2026). Падение настроек, найденное по журналу Сержа:
+        // в `R.plurals.removed_log_count` было `%1 запись` без буквы типа, и
+        // раздел «Библиотека и скачанные» падал у всякого, кто убирал книгу с
+        // полки (жило с 261). Починено, плюс склонитель чисел больше не умеет
+        // ронять экран, а битые форматные строки ловит тест ResourceFormatTest.
+        versionCode = 266
+        versionName = "0.9.8"
     }
 
     signingConfigs {
@@ -1444,6 +1449,24 @@ android {
     buildFeatures {
         viewBinding = true
     }
+    // ЛИНТ (18.12.2026, просьба Сержа: «чтобы тот, кто открыл проект в Android
+    // Studio, не увидел устаревших методов и ошибок»). Правила, которые мы
+    // осознанно молча принимаем, перечислены с причинами в app/lint.xml — там же,
+    // где их видит и студия. Здесь только поведение проверки:
+    // abortOnError оставлен включённым, чтобы НОВАЯ ошибка (например, вызов API,
+    // которого нет на нашем minSdk, — ровно та причина, по которой 0.9.3 падает на
+    // Android 14-15) валила сборку, а не тихо жилась в отчёте.
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+        textReport = true
+        xmlReport = false
+        htmlReport = true
+        // Библиотеки не разбираем: предупреждения вроде TrustAllX509TrustManager
+        // приходят из чужого bouncycastle внутри pdfbox-android и нам не чинятся.
+        checkDependencies = false
+        checkTestSources = false
+    }
 }
 
 dependencies {
@@ -1484,4 +1507,19 @@ dependencies {
     // к «теневому» плееру ReaderPlayer, который показывает системе состояние
     // движка чтения, а уведомление в шторке остаётся нашим.
     implementation("androidx.media3:media3-session:1.11.1")
+    // 20.12.2026: `ResourceFormatTest` — проверка ресурсных строк с подстановками
+    // до сборки (падение настроек из-за `%1 запись` жило с 0.9.3). Тест чистый JVM:
+    // Android-классов не трогает, поэтому одна JUnit, без Robolectric.
+    testImplementation("junit:junit:4.13.2")
+}
+
+// 20.12.2026: `ResourceFormatTest` читает res/values напрямую с диска, а Gradle об
+// этом не знает — без объявления входных данных задача считает себя
+// UP-TO-DATE и после правки строки в ресурсах тест НЕ перезапускается. Проверено:
+// с сломанным plurals прогон молча «зелёный», пока не добавишь inputs.dir.
+// Проверяется так: сломать `%1$d запись` → тест обязан упасть → вернуть → пройти.
+tasks.withType<Test>().configureEach {
+    inputs.dir(File(projectDir, "src/main/res"))
+        .withPropertyName("mainResValues")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }

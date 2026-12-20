@@ -293,6 +293,121 @@ fun View.setA11yActions(vararg actions: Pair<String, () -> Unit>) {
 }
 
 /**
+ * Строка, которая разворачивается и сворачивается (16.12.2026 — заголовки серий
+ * на полке, просьба Сержа: «нажимаем на строчку, она разворачивается, и там книги
+ * серии по порядку»).
+ *
+ * Что диктор узнаёт из разметки:
+ * - состояние «развернуто» / «свернуто» — его несёт [applyExpandedState], и
+ *   TalkBack произносит его сам;
+ * - на Android 9+ (API 28) настоящие действия `ACTION_EXPAND` и `ACTION_COLLAPSE` —
+ *   тогда двойное касание и жест диктора раскрывают строку как положено, а не
+ *   «как обычный клик»;
+ * - на Android 7-8 системных действий нет, и там остаётся своё именованное
+ *   действие («Развернуть» / «Свернуть») — оно видно в меню «Действия» и работает
+ *   тем же кодом, что и касание.
+ *
+ * Роль «заголовок» вешает [markAccessibilityHeading] отдельно: заголовок серии
+ * должен быть ещё и точкой прыжка в режиме «по заголовкам».
+ *
+ * [onToggle] получает желаемое состояние (true — развернуть). Само изменение
+ * списка делает вызывающий: здесь только разметка узла и приём жеста.
+ */
+fun View.setExpandable(
+    expanded: Boolean,
+    labelOpen: String,
+    labelClose: String,
+    extraActions: List<Pair<String, () -> Unit>> = emptyList(),
+    onToggle: (Boolean) -> Unit,
+) {
+    val openId = A11Y_ACTION_FIRST + 60
+    val closeId = A11Y_ACTION_FIRST + 61
+    // Дополнительные действия (убрать серию, удалить с файлами) — своими ids:
+    // один делегат на узел, поэтому и меню «Действия» диктора собираем здесь же.
+    val extra = extraActions.mapIndexed { i, pair -> A11Y_ACTION_FIRST + 62 + i to pair }
+    accessibilityDelegate = object : View.AccessibilityDelegate() {
+        override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(host, info)
+            applyExpandedState(info, expanded)
+            // Целочисленный `addAction(int)` устарел: действие передают объектом
+            // AccessibilityAction. Готовые объекты AccessibilityAction.ACTION_EXPAND
+            // и ACTION_COLLAPSE появились только в API 33, а нам нужны Android 9+,
+            // поэтому объект собираем сами — системное действие с подписью системы.
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                val systemAction = if (expanded) AccessibilityNodeInfo.ACTION_COLLAPSE
+                                   else AccessibilityNodeInfo.ACTION_EXPAND
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(systemAction, null))
+            }
+            // Своё именованное действие («Развернуть эту серию») остаётся при любой
+            // версии: оно видно в меню «Действия» диктора и работает тем же кодом.
+            info.addAction(
+                AccessibilityNodeInfo.AccessibilityAction(
+                    if (expanded) closeId else openId,
+                    if (expanded) labelClose else labelOpen,
+                )
+            )
+            extra.forEach { (id, pair) ->
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(id, pair.first))
+            }
+        }
+
+        override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                if (action == AccessibilityNodeInfo.ACTION_EXPAND) {
+                    onToggle(true)
+                    return true
+                }
+                if (action == AccessibilityNodeInfo.ACTION_COLLAPSE) {
+                    onToggle(false)
+                    return true
+                }
+            }
+            if (action == openId) {
+                onToggle(true)
+                return true
+            }
+            if (action == closeId) {
+                onToggle(false)
+                return true
+            }
+            extra.firstOrNull { it.first == action }?.let {
+                it.second.second()
+                return true
+            }
+            return super.performAccessibilityAction(host, action, args)
+        }
+    }
+}
+
+/**
+ * Состояние «развернуто/свернуто» на узле (16.12.2026, заголовки серий).
+ *
+ * Платформенный `setExpandedState(int)` существует лишь с Android 16 (API 36), а
+ * булев `setExpanded(boolean)` убран из публичной объявы ещё в Android 14 —
+ * проверено `javap` по android-34, android-35 и android-36. Значит прямо звать
+ * платформенный метод на API 34-35 нельзя: там это `NoSuchMethodError` (ошибка,
+ * а не исключение — приложение падает при построении узла), а на API 24-33 его
+ * вовсе нет.
+ *
+ * Канонический способ — `AccessibilityNodeInfoCompat`: на 36+ он сам зовёт
+ * платформенный `setExpandedState`, а на прежних версиях кладёт состояние в
+ * `extras` узла под своим ключом, откуда его читают современные дикторы (они
+ * построены на том же compat). Поверх этого пробуем старый булев флаг
+ * отражением: на Android 7-13 он публичный, и дикторы тех версий смотрят именно
+ * в него. Не выйдет — ничего страшного, состояние остаётся в extras.
+ */
+private fun applyExpandedState(info: AccessibilityNodeInfo, expanded: Boolean) {
+    val state = if (expanded) AccessibilityNodeInfoCompat.EXPANDED_STATE_FULL
+                else AccessibilityNodeInfoCompat.EXPANDED_STATE_COLLAPSED
+    AccessibilityNodeInfoCompat.wrap(info).setExpandedState(state)
+    runCatching {
+        AccessibilityNodeInfo::class.java
+            .getMethod("setExpanded", Boolean::class.javaPrimitiveType)
+            .invoke(info, expanded)
+    }
+}
+
+/**
  * Лента, у которой диктор не называет счёт строк: «12 из 340» (msg6300).
  *
  * RecyclerView сам помечает себя коллекцией, а каждую строку — её элементом, и

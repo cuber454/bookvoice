@@ -75,6 +75,10 @@ class RateSeekBar @JvmOverloads constructor(
     /** Пальцем довели до края — тот же толчок (09.10.2026): кто крутит ползунок
      *  рукой, слышит то же, что и свайпами диктора. Толчок только на ПЕРЕХОДЕ в
      *  край, а не на каждом движении внутри него. */
+    // Линт советывает переопределить performClick: здесь нечего определять —
+    // касание обрабатывает AbsSeekBar (super.onTouchEvent), а мы только смотрим на
+    // результат, чтобы дать толчок на краях.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val before = progress
         val handled = super.onTouchEvent(event)

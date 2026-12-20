@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import androidx.core.net.toUri
 import java.io.File
 import java.util.Locale
 import android.widget.Toast
@@ -82,6 +83,11 @@ class DownloadService : Service() {
          *  "series" — «Автор/Серия» (20.11.2026, слова Сержа: «переделай
          *  автор → серия»). */
         private const val EXTRA_BATCH_KIND = "batch_kind"
+    // 16.12.2026: «докачать недостающие» — пропустить то, что человек уже
+    // читал и убрал сам (RemovedLog).
+    private const val EXTRA_BATCH_SKIP = "batch_skip_read"
+    private const val EXTRA_SERIES_FEED = "book_series_feed"
+    private const val EXTRA_SERIES_NAME = "book_series_name"
         /** Выше этого списка пакет не качаем: серия или автор на тысячи книг —
          *  это почти наверняка сбой навигации (залезли в корень каталога), а не
          *  намерение человека. */
@@ -110,7 +116,7 @@ class DownloadService : Service() {
          *  пачки НЕ отменяет и НЕ игнорит — добавляет в конец. Отмена точная:
          *  долгое по строке качающейся пачки снимает ЕЁ, по строке ожидающей —
          *  убирает её из очереди; «Отменить» в шторке — только текущую. */
-        private data class BatchJob(val feedUrl: String, val name: String, val kind: String)
+        private data class BatchJob(val feedUrl: String, val name: String, val kind: String, val skipRead: Boolean = false)
         private val batchQueue = ArrayList<BatchJob>()
         /** Занята ли служба прямо сейчас (пачкой или одиночной книгой): пока
          *  занята, пачки копятся в batchQueue; по окончании очередь разбирается
@@ -151,6 +157,25 @@ class DownloadService : Service() {
         @Volatile
         var watcher: Watcher? = null
 
+        /** Имя серии из подписи ссылки каталога: «Все книги серии „Морской архив"» →
+         *  «Морской архив». Служебные слова снимаем, кавычки тоже; если после них
+         *  ничего не осталось — имени нет, и выдумывать его нельзя. */
+        fun cleanSeriesName(label: String?): String? {
+            var t = label?.trim().orEmpty()
+            if (t.isBlank()) return null
+            for (p in listOf(
+                "все книги серии", "книги в серии", "книги серии", "см. также серию",
+                "серия книг", "серия", "all books in series", "series",
+            )) {
+                if (t.startsWith(p, ignoreCase = true)) {
+                    t = t.substring(p.length).trim().trimStart(':', '-', ' ')
+                    break
+                }
+            }
+            t = t.trim().trim('"', '«', '»', '\'').trim()
+            return t.takeIf { it.length in 2..80 }
+        }
+
         fun start(ctx: Context, book: OpdsItem.Book, fmt: OpdsFormat) {
             val i = Intent(ctx, DownloadService::class.java)
                 .putExtra(EXTRA_TITLE, book.title)
@@ -159,6 +184,13 @@ class DownloadService : Service() {
                 .putExtra(EXTRA_LABEL, fmt.label)
                 .putExtra(EXTRA_EXT, fmt.ext)
                 .putExtra(EXTRA_FMT_URL, fmt.url)
+                // 17.12.2026: книга запомнила ленту серии, если каталог её отдал
+                // («Все книги серии…»). Одиночное скачивание теперь тоже пишет seriesFeed.
+                .putExtra(EXTRA_SERIES_FEED, book.seriesFeed?.url)
+                // И имя серии тоже: иначе файл уедет в папку автора, и полка не
+                // соберёт его в группу — книга окажется в «Без серии», хотя человек
+                // скачал её со страницы серии (проверено на эмуляторе, Coollib).
+                .putExtra(EXTRA_SERIES_NAME, cleanSeriesName(book.seriesFeed?.label))
             ContextCompat.startForegroundService(ctx, i)
         }
 
@@ -169,13 +201,20 @@ class DownloadService : Service() {
          *  23.11.2026: если служба занята — пачка встанет в очередь и дойдёт
          *  сама; окно по возвращаемому числу («перед ней столько же») говорит
          *  это вслух. */
-        fun startBatch(ctx: Context, feedUrl: String, fallbackName: String, kind: String) {
+        fun startBatch(
+            ctx: Context,
+            feedUrl: String,
+            fallbackName: String,
+            kind: String,
+            skipRead: Boolean = false,
+        ) {
             ContextCompat.startForegroundService(
                 ctx,
                 Intent(ctx, DownloadService::class.java)
                     .putExtra(EXTRA_BATCH, feedUrl)
                     .putExtra(EXTRA_BATCH_NAME, fallbackName)
-                    .putExtra(EXTRA_BATCH_KIND, kind),
+                    .putExtra(EXTRA_BATCH_KIND, kind)
+                    .putExtra(EXTRA_BATCH_SKIP, skipRead),
             )
         }
 
@@ -213,6 +252,13 @@ class DownloadService : Service() {
         val pageUrl: String,
         val fmt: OpdsFormat,
         val sub: String? = null,
+        /** Лента серии, откуда взята книга: пачкой или постранично (16-17.12.2026).
+         *  Попала в запись — и полка умеет сказать «докачать недостающие», потому что
+         *  знает, куда возвращаться. */
+        val seriesFeed: String? = null,
+        /** Имя серии из ленты каталога (17.12.2026): попадает в запись, чтобы книга
+         *  встала в группу, даже если в самом файле тега sequence нет. */
+        val series: String? = null,
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -282,7 +328,13 @@ class DownloadService : Service() {
         startForegroundCompat(buildRunning(title, -1))
         toast(getString(R.string.catalog_dl_start, title))
         Diag.log(this, "opds", "скачиваю \"$title\" формат $label: $fmtUrl")
-        Thread { download(title, author, url, label, ext, fmtUrl) }.start()
+        Thread {
+            download(
+                title, author, url, label, ext, fmtUrl,
+                intent?.getStringExtra(EXTRA_SERIES_FEED),
+                intent.getStringExtra(EXTRA_SERIES_NAME)?.takeIf { it.isNotBlank() },
+            )
+        }.start()
         return START_NOT_STICKY
     }
 
@@ -290,17 +342,17 @@ class DownloadService : Service() {
      *  (23.11.2026, просьба Сержа). Та же лента дважды не встанет: повтор после
      *  окна входа ([CatalogActivity.retryLastDownload]) обязан быть холостым,
      *  иначе очередь набивалась бы близнецами. */
-    private fun enqueueBatch(feedUrl: String, name: String, kind: String) {
+    private fun enqueueBatch(feedUrl: String, name: String, kind: String, skipRead: Boolean = false) {
         var begin: BatchJob? = null
         val queued = synchronized(batchQueue) {
             val dup = feedUrl == batchUrlState || batchQueue.any { it.feedUrl == feedUrl }
             when {
                 dup -> false
-                busyState -> { batchQueue.add(BatchJob(feedUrl, name, kind)); true }
+                busyState -> { batchQueue.add(BatchJob(feedUrl, name, kind, skipRead)); true }
                 else -> {
                     busyState = true
                     runningState = true
-                    begin = BatchJob(feedUrl, name, kind)
+                    begin = BatchJob(feedUrl, name, kind, skipRead)
                     false
                 }
             }
@@ -338,7 +390,7 @@ class DownloadService : Service() {
         val waitN = synchronized(batchQueue) { batchQueue.size }
         Diag.log(this, "opds", "пачка: собираю список ${job.feedUrl}" +
             (if (waitN > 0) " (в очереди ждут $waitN)" else ""))
-        Thread { batch(job.feedUrl, job.name, job.kind) }.start()
+        Thread { batch(job.feedUrl, job.name, job.kind, job.skipRead) }.start()
     }
 
     /** Чья очередь: взяла следующую пачку — служба продолжает; очереди нет —
@@ -375,11 +427,25 @@ class DownloadService : Service() {
         label: String,
         ext: String,
         fmtUrl: String,
+        seriesFeed: String?,
+        seriesName: String?,
     ) {
         val res = runCatching {
             // Одиночная книга (20.11.2026, слова Сержа «переделай: автор → серия»)
-            // тоже ложится в папку автора, когда автор известен.
-            runOne(Spec(title, author, bookUrl, OpdsFormat(label, ext, fmtUrl), authorSub(author)))
+            // ложится в папку автора, когда автор известен. Но если её скачивают со
+            // СТРАНИЦЫ СЕРИИ (каталог дал ленту «Все книги серии…»), файл едет в
+            // «Автор/Серия» — как в пачке: иначе полка не соберёт её с остальными
+            // книгами серии (проверено 17.12.2026 на Coollib).
+            runOne(
+                Spec(
+                    title, author, bookUrl, OpdsFormat(label, ext, fmtUrl),
+                    if (seriesName != null) seriesSub(author, seriesName) else authorSub(author),
+                    // Лента серии со страницы книги: если каталог отдал «Все книги
+                    // серии…», запоминаем — полка сможет предложить докачку.
+                    seriesFeed = seriesFeed,
+                    series = seriesName,
+                )
+            )
         }
         val placed = res.getOrNull()
         val err = res.exceptionOrNull()
@@ -458,6 +524,55 @@ class DownloadService : Service() {
         }
     }
 
+    /** Имя серии из заголовка ленты: «Книги в серии Морской архив» → «морской
+     *  архив». Нужен, чтобы сравнивать заголовок пачки с папкой и полем записи. */
+    private fun seriesNameOfList(title: String): String {
+        var t = title.trim().lowercase(java.util.Locale.ROOT)
+        for (p in listOf("книги в серии", "книги серии", "серия книг", "серия", "series")) {
+            if (t.startsWith(p)) {
+                t = t.substring(p.length).trim().trimStart(':', '-', ' ')
+                break
+            }
+        }
+        return t.trim().trim('"', '«', '»').trim()
+    }
+
+    /** 17.12.2026 (вопрос Сержа: «значит докачка не работает для моих книг»): у
+     *  книг, скачанных ДО появления поля ленты, адреса серии нет, и пункт «Докачать
+     *  недостающие» у такой серии не появлялся — полка предлагала только поиск в
+     *  каталоге. Теперь, когда человек ОДИН РАЗ открыл эту серию в каталоге и качает
+     *  её, адрес ленты дописывается и в старые записи той же серии (по имени серии и
+     *  автору). Поле seriesFeed — наше, служебное: ни синхронизация («книга = имя +
+     *  размер»), ни авто-скан (путь) на него не смотрят, поэтому дописать его
+     *  безопасно. Не угадываем: если имя серии совпало, а автора в пачке нет — запись
+     *  не трогаем. */
+    private fun rememberSeriesFeed(seriesName: String, authors: Collection<String?>) {
+        val want = seriesNameOfList(seriesName)
+        if (want.isBlank()) return
+        val who = HashSet(authors.filterNotNull().map { it.lowercase(java.util.Locale.ROOT).trim() })
+        // Имя серии берём так же, как его видит полка (`Series.nameOf`): у старых
+        // записей поле `series` пустое, а настоящая подсказка — папка «Автор/Серия».
+        val root = runCatching {
+            getSharedPreferences("reader", MODE_PRIVATE)
+                .getString(LibraryActivity.KEY_TREE, null)
+                ?.let { it.toUri().lastPathSegment?.split('/')?.lastOrNull() }
+        }.getOrNull()
+        var done = 0
+        BookStore.all(this).forEach { r ->
+            if (!r.seriesFeed.isNullOrBlank()) return@forEach
+            val s = Series.nameOf(r, root)?.lowercase(java.util.Locale.ROOT)?.trim() ?: return@forEach
+            if (s != want) return@forEach
+            val a = r.author?.lowercase(java.util.Locale.ROOT)?.trim()
+            if (a == null || a !in who) return@forEach
+            runCatching { BookStore.upsert(this, r.copy(seriesFeed = batchUrlState)) }
+            done++
+        }
+        if (done > 0) {
+            Diag.log(this, "opds", "серия «$seriesName»: лента записана в старых записей — $done")
+        }
+    }
+
+
     /** Скачать ОДНУ книгу и завести её на полку: кусковая выборка с прогрессом
      *  (msg1264, дедуп по проценту), честная распаковка архива (0.4.69), запись
      *  в папку скачивания ([Spec.sub] — «Автор» или «Автор/Серия»),
@@ -494,6 +609,9 @@ class DownloadService : Service() {
                 title = spec.title,
                 author = spec.author,
                 sourceUrl = spec.fmt.url,
+                seriesFeed = spec.seriesFeed,
+                // Пустое поле «проверено, серии нет» не перетираем настоящем именем.
+                series = spec.series ?: spec.sub?.substringAfterLast('/', "")?.takeIf { it.isNotBlank() },
                 addedAt = System.currentTimeMillis(),
             ))
             return placed
@@ -510,7 +628,7 @@ class DownloadService : Service() {
      *  Уже скачанное пропускаем по прямой ссылке (тот же критерий, что у кнопки
      *  окна). Обрыв ленты посередине — не беда: качаем собранное, причину пишем
      *  в журнал. */
-    private fun batch(feedUrl: String, fallbackName: String, kind: String) {
+    private fun batch(feedUrl: String, fallbackName: String, kind: String, skipRead: Boolean = false) {
         val specs = ArrayList<Spec>()
         var name = fallbackName
         var listFail: Throwable? = null
@@ -522,6 +640,11 @@ class DownloadService : Service() {
         // Сколько книг списка уже было на полке (12.12.2026): в журнал и итог —
         // чтобы повторная закачка серии не выглядела как «ничего не качалось».
         var already = 0
+        // Сколько книг списка человек уже читал и убрал (докачка серии,
+        // 16.12.2026): их не качаем, но в итоге называем.
+        var skippedRead = 0
+        // Авторы ленты целиком — для записи адреса серии в старые записи (17.12.2026).
+        val feedAuthors = HashSet<String>()
         try {
             val sources = HashSet<String>()
             // 12.12.2026 (жалоба Сержа: «качаю серию ещё раз — она качается
@@ -603,6 +726,10 @@ class DownloadService : Service() {
                         continue
                     }
                     if (item !is OpdsItem.Book) continue
+                    // Авторы всей ленты — нужны не для качания, а чтобы записать
+                    // адрес серии в СТАРЫЕ записи той же серии: список может целиком
+                    // уже лежать на полке, и тогда `specs` пуст (17.12.2026).
+                    item.author?.trim()?.let { feedAuthors.add(it.lowercase(Locale.ROOT)) }
                     // Умно: формат по умолчанию → epub → txt → docx → fb2 → pdf → прочее.
                     val fmt = pickBestFormat(item.downloads, ".$dlFmt")
                     if (fmt == null || fmt.url.isBlank()) {
@@ -628,6 +755,14 @@ class DownloadService : Service() {
                         already++
                         continue
                     }
+                    // 16.12.2026 (просьба Сержа): докачка серии не должна молча
+                    // возвращать то, что человек прочитал и убрал сам. Пропускаем
+                    // по памяти убранного и говорим это в итоге — иначе молчание
+                    // выглядит как «каталог не отдаёт книгу».
+                    if (skipRead && RemovedLog.contains(this, item.title, item.author)) {
+                        skippedRead++
+                        continue
+                    }
                     haveBooks.add(pair)
                     // Форма папки (20.11.2026, «переделай: автор → серия»):
                     // список автора — «Автор», список серии — «Автор/Серия».
@@ -642,7 +777,15 @@ class DownloadService : Service() {
                     // при скачивании самой серии — «Автор/Серия».
                     val sub = if (kind == "series") seriesSub(item.author, name)
                     else authorSub(item.author) ?: DownloadStore.safeName(name)
-                    specs.add(Spec(item.title, item.author, item.url, fmt, sub))
+                    specs.add(
+                        Spec(
+                            item.title, item.author, item.url, fmt, sub,
+                            // Лента серии: со страницы книги (каталог отдаёт «Все книги серии…») или
+                            // сама пачка серии. По ней полка потом предложит «докачать недостающие»
+                            // (16-17.12.2026, просьба Сержа).
+                            seriesFeed = item.seriesFeed?.url ?: (if (kind == "series") feedUrl else null),
+                        )
+                    )
                     if (specs.size > BATCH_HARD_LIMIT) {
                         tooBig = true
                         break
@@ -671,7 +814,7 @@ class DownloadService : Service() {
         Diag.log(this, "opds", "пачка: собрано ${specs.size} книг со страниц $pages" +
             (if (noFile > 0) ", без файла $noFile" else "") +
             (if (unreadable > 0) ", только нечитаемые форматы $unreadable" else "") +
-            (if (already > 0) ", уже на полке $already" else "") +
+            (if (already > 0) ", уже на полке $already" else "") +                        (if (skippedRead > 0) ", уже читал и убрал $skippedRead" else "") +
             (if (listFail != null) ", обход прервался: ${listFail?.message}" else ""))
         if (tooBig) {
             finishWith(getString(R.string.catalog_batch_toobig, BATCH_HARD_LIMIT), failed = true)
@@ -695,9 +838,19 @@ class DownloadService : Service() {
             finishWith(getString(R.string.dl_cancelled), failed = false)
             return
         }
+        // Адрес ленты серии дописываем СТАРЫМ записям той же серии ДО проверки на
+        // пустоту: даже когда качать нечего, полка должна узнать, откуда серия, и
+        // предложить докачку позже (17.12.2026).
+        if (kind == "series") rememberSeriesFeed(
+            name,
+            feedAuthors + specs.map { it.author?.lowercase(Locale.ROOT)?.trim() },
+        )
         if (specs.isEmpty()) {
             val msg = if (listFail != null) netText(this, listFail, book = true)
             else if (unreadable > 0) getString(R.string.catalog_batch_unreadable, unreadable)
+            // Докачка серии, где всё уже читал и убирал сам: сказать почему, а не
+            // молчать «книг нет» (16.12.2026).
+            else if (skippedRead > 0) getString(R.string.catalog_batch_skip_read, skippedRead)
             else if (noFile > 0) getString(R.string.catalog_batch_nofile)
             else getString(R.string.catalog_batch_none)
             finishWith(msg, failed = listFail != null)
@@ -708,7 +861,7 @@ class DownloadService : Service() {
         batchDoneState = 0
         currentTitle = name
         Diag.log(this, "opds", "пачка «$name»: качаю ${specs.size} книг")
-        val nStr = resources.getQuantityString(R.plurals.catalog_batch_n, specs.size, specs.size)
+        val nStr = qtyPlural(R.plurals.catalog_batch_n, specs.size)
         // Тост — с главного потока: у рабочего нет Looper, Toast там падает.
         // Папку называем так, как она будет лежать: «Пелевин — Мир Тёмного».
         val disp = specs.firstOrNull()?.sub?.replace("/", " — ") ?: name

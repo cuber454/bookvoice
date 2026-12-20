@@ -411,6 +411,39 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         if (!hasWindowFocus()) return
         val rec = ReaderEngine.endAskRecord() ?: return
         endAskShowing = true
+        // 16.12.2026 (просьба Сержа): в конце книги из серии предлагать следующую —
+        // иначе группы серий на полке ради чего-то, а читать по одной книге вслепую
+        // долго. Окно остаётся ОДНИМ вопросом: либо две кнопки, как раньше, либо три,
+        // когда следующая книга серии реально лежит на полке.
+        val next = nextSeriesBook(rec)
+        if (next != null) {
+            Diag.log(
+                this, "lib",
+                "книга дочитана: спрашиваю про удаление и предлагаю следующую «${next.name}»",
+            )
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.book_end_ask_title)
+                .setMessage(
+                    getString(
+                        R.string.book_end_next_msg,
+                        rec.displayTitle,
+                        Series.nameOf(rec, seriesRoot()) ?: "",
+                        next.displayTitle,
+                    )
+                )
+                .setPositiveButton(R.string.book_end_next_read) { _, _ ->
+                    ReaderEngine.endAskDone()
+                    openNextSeriesBook(next)
+                }
+                .setNeutralButton(R.string.book_end_next_delete) { _, _ ->
+                    deleteFinishedBookAndNext(rec, next)
+                }
+                .setNegativeButton(R.string.book_end_keep) { _, _ -> ReaderEngine.endAskDone() }
+                .setOnCancelListener { ReaderEngine.endAskDone() }
+                .setOnDismissListener { endAskShowing = false }
+                .show()
+            return
+        }
         Diag.log(this, "lib", "книга дочитана: спрашиваю про удаление «${rec.name}»")
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.book_end_ask_title)
@@ -420,6 +453,75 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
             .setOnCancelListener { ReaderEngine.endAskDone() }
             .setOnDismissListener { endAskShowing = false }
             .show()
+    }
+
+    /** Корень папки книг — нужен, чтобы имя серии из пути совпало с тем, что
+     *  считает полка (`LibraryActivity.booksRootForGroups`). */
+    private fun seriesRoot(): String? = runCatching {
+        prefs.getString(LibraryActivity.KEY_TREE, null)?.let {
+            it.toUri().lastPathSegment?.split('/')?.lastOrNull()
+        }
+    }.getOrNull()
+
+    /** Следующая книга той же серии: ближайший больший номер на полке, файл жив.
+     *  Несколько условий молча отключают предложение, и все они честные:
+     *  - настройка выключена;
+     *  - стоит таймер сна — человек договорился остановиться, и continuing читать
+     *    вторую книгу после «до конца главы» значит перебить его решение;
+     *  - у этой книги номер неизвестен: тогда мы не знаем, что «следующая», и
+     *    выдумывать порядок договорились нельзя (см. правило в AGENTS.md). */
+    private fun nextSeriesBook(rec: BookRecord): BookRecord? {
+        if (!prefs.getBoolean(KEY_NEXT_SERIES, true)) return null
+        if (ReaderEngine.sleepTimerActive) return null
+        val root = seriesRoot()
+        // Те же ключи групп, что строит полка (со слиянием книг без автора): иначе
+        // читалка станет искать следующую книгу в другой группе, чем показывает
+        // заголовок на полке (17.12.2026).
+        val keys = ShelfGroups.groupKeys(BookStore.all(this), root)
+        val key = keys[rec] ?: return null
+        val mine = Series.orderKey(Series.numberOf(rec))
+        if (mine == Double.MAX_VALUE) return null
+        return BookStore.all(this)
+            .filter { it.uri != rec.uri && keys[it] == key }
+            .map { it to Series.orderKey(Series.numberOf(it)) }
+            .filter { it.second > mine }
+            .minByOrNull { it.second }
+            ?.first
+            ?.takeIf { BookStore.openable(this, it.uri) }
+    }
+
+    /** Открыть следующую книгу так же, как это делает тап по строке полки: новая
+     *  читалка поверх, это окно закрываем, чтобы назад вело на полку, а не в
+     *  дочитанную книгу. */
+    private fun openNextSeriesBook(next: BookRecord) {
+        Diag.log(this, "lib", "дочитана: открываю следующую из серии «${next.name}»")
+        Vibra.confirm(this)
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .putExtra(EXTRA_URI, next.uri)
+        )
+        finish()
+    }
+
+    /** «Удалить и читать следующую»: сначала удаление (нельзя бросить книгу на
+     *  полке, если решили убрать), потом открытие следующей. */
+    private fun deleteFinishedBookAndNext(rec: BookRecord, next: BookRecord) {
+        ReaderEngine.endAskDone()
+        val o = BookDelete.book(this, rec, withFiles = true)
+        Diag.log(
+            this, "lib",
+            "дочитана с удалением ${rec.name}: " + when {
+                !o.removed -> "файл стереть не удалось — книга осталась на полке"
+                o.fileGone -> "книга и файл удалены"
+                else -> "книга убрана с полки, файл остался"
+            }
+        )
+        if (!o.removed) {
+            Vibra.error(this)
+            toast(getString(R.string.book_delete_file_stays))
+            return
+        }
+        openNextSeriesBook(next)
     }
 
     /** «Удалить» в вопросе о дочитанной книге: стираем файл и убираем запись с
@@ -881,6 +983,10 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
 
     override fun onStart() {
         super.onStart()
+        // Полку спасали из повреждённого реестра: говорим и здесь, иначе человек,
+        // попавший при запуске сразу в читалку, про порчу не услышал бы вовсе
+        // (19.12.2026, см. [BookStore.takeRecoveryNote]).
+        BookStore.takeRecoveryNote(this)?.let { binding.tvHeader.showStatus(it) }
         // msg5220: первый запуск после обновления — старые настройки шага и
         // режима глав переезжают в действия кнопок (до первого чтения имён).
         migrateReaderButtons()
@@ -2419,6 +2525,10 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
      *  приводит к ОДНОЙ назначенной функции на направление. Что делает свайп,
      *  выбирается в Настройках → «Жесты». Двухпальцевые вверх/вниз остаются
      *  прокруткой списка — их не перехватываем. */
+    // Подсказка линта про performClick отключена намеренно: этот слушатель
+    // возвращает false для всех событий, кроме признанного листания страницы,
+    // поэтому касание уходит ленте и её строкам, а нажатие происходит штатно.
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     private fun installSwipe() {
         var velocityTracker: VelocityTracker? = null
         binding.sentenceList.doOnAttach { list ->
@@ -3340,7 +3450,9 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         show(KEY_UI_SEARCH, binding.btnSearch)
         // Кнопку поиска убрали в конструкторе экрана — прячем и открытую панель.
         if (!prefs.getBoolean(KEY_UI_SEARCH, true)) closeSearchPanel()
-        show(KEY_UI_MORE, binding.btnMore)
+        // 20.12.2026 (просьба Сержа): галочка «Кнопка „Ещё“» из настроек убрана,
+        // кнопка видна всегда — через неё идут «Действия» диктора, словарь и журнал.
+        binding.btnMore.visibility = View.VISIBLE
         show(KEY_UI_SPEED, binding.speedRow)
         show(KEY_UI_VOICE, binding.btnVoice)
         // 11.12.2026: режим «без текста» — вместо ленты предложений одна строка
@@ -3450,9 +3562,16 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         // «прочитано/осталось», она под своей галочкой, по умолчанию убрана с
         // экрана), а название главы режется до одной строки. Тап — окно
         // «Книга и место».
+        // 16.12.2026, просьба Сержа: общий процент из этой строки убран — он дублировал
+        // строку времени и отвечал не на тот вопрос. Здесь теперь процент ГЛАВЫ, а
+        // общий слышен с ползунка перемотки и из строки времени. Форму строки
+        // выбирает человек ([PlaceLine]): «глава, предложение и % главы» /
+        // «предложение из скольки» / «только глава».
         binding.tvPosition.text = ReaderEngine.chapterPlaceLine(
             withSentence = PlaceLine.withSentence(this),
-            withPercent = true,
+            percent = if (PlaceLine.withChapterPercent(this)) ReaderEngine.PERCENT_CHAPTER
+            else ReaderEngine.PERCENT_NONE,
+            ofTotal = PlaceLine.withOfTotal(this),
             titleLimit = 34,
         )
         syncSlider()
@@ -3575,9 +3694,19 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         val totalWords = cumWords.getOrNull(total) ?: readWords
         val remainWords = (totalWords - readWords).coerceAtLeast(0L)
         val pct = readPercent()
-        binding.tvStats.text = getString(
-            R.string.reader_time_statistics, fmtMin(readWords / wpm), fmtMin(remainWords / wpm), pct,
-        )
+        // 16.12.2026, просьба Сержа: процент книги больше не дублируется — в строке
+        // места сидит процент главы, а общий человек спрашивает у ползунка перемотки
+        // («Перемотка книги, прочитано N%», то же число, что уезжает в запись книги).
+        // Ползунок спрятан галочкой «Что показывать» — тогда процент возвращается
+        // сюда: без него в интерфейсе общего прогресса не осталось бы вовсе.
+        val sliderHidden = !prefs.getBoolean(KEY_UI_SLIDER, true)
+        binding.tvStats.text = if (sliderHidden) {
+            getString(
+                R.string.reader_time_statistics, fmtMin(readWords / wpm), fmtMin(remainWords / wpm), pct,
+            )
+        } else {
+            getString(R.string.reader_time_statistics_time, fmtMin(readWords / wpm), fmtMin(remainWords / wpm))
+        }
         // msg4377 (диагностика): Сергей сравнил «в полке 2%, а в книжке 3%».
         // В журнал пишем КАЖДУЮ смену процента на экране — тогда видно, что
         // именно показывала книга в тот момент, когда полка показывала другое.
@@ -3828,11 +3957,11 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
 
     /** Проговорить, куда прыгнули (оглалвление/слайдер) — TalkBack читает
      *  строку позиции, даже если фокус остался на кнопке. */
-    /** Слово о типе строки — только если в настройках включены «Названия строк в
-     *  тексте» (29.09.2026). Выключено — переходам слова не достаётся, но место
-     *  всё равно объявляется: видно, что жест сработал. */
-    private fun kindIfLineNames(res: Int): Int? =
-        if (prefs.getBoolean(KEY_LINE_NAMES, true)) res else null
+    /** Слово о типе строки («Абзац», «Разделитель») даётся всегда: с 20.12.2026
+     *  настройка «Названия строк в тексте» убрана из настроек по просьбе Сержа, а
+     *  метки остались — по ним слышно, что жест перехода сработал. Функция держится
+     *  как одна точка правки: решит вернуть выключатель, править одно место. */
+    private fun kindIfLineNames(res: Int): Int? = res
 
     /** Объявить место, куда встали. [kindRes] — слово о ТИПЕ границы
      *  («Разделитель», «Заголовок»): по нему слышно, сработал ли жест, ведь
@@ -4564,7 +4693,9 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
      *  чтении история не копится. Хранится ~10 последних, живёт только пока
      *  открыта эта книга. */
     private fun pushPlace() {
-        if (!prefs.getBoolean(KEY_UI_MORE, true)) return
+        // 20.12.2026: прежний Early-return по KEY_UI_MORE убран вместе с самой
+        // галочкой — кнопка «Ещё» видна всегда, значит и история переходов копится
+        // всегда (иначе у тех, кто её когда-то снял, «Действия» молчали бы навечно).
         if (book == null) return
         val top = backStack.peekLast()
         if (top != null && top.chapter == chapterIdx && top.sentence == sentenceIdx) return
@@ -5716,7 +5847,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
                     this, "dict",
                     "вернуть такие строки: выключил правил $n для книги «$bookName» — «$shown»",
                 )
-                toast(resources.getQuantityString(R.plurals.dict_undrop_done, n, n))
+                toast(qtyPlural(R.plurals.dict_undrop_done, n))
             }
             .setNegativeButton(R.string.dialog_cancel) { _, _ ->
                 Diag.log(this, "dict", "вернуть такие строки: владелец отказался")
@@ -6284,6 +6415,11 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         }
 
         internal const val EXTRA_URI = "uri"
+
+        /** 16.12.2026 (просьба Сержа): в конце книги предлагать следующую из той же
+         *  серии. По умолчанию включено — иначе смысл групп на полке теряется;
+         *  выключается одной галочкой в настройках. */
+        internal const val KEY_NEXT_SERIES = "next_series_ask"
         internal const val EXTRA_CHAPTER = "chapter"
         internal const val EXTRA_SENTENCE = "sentence"
         /** Книга открыта из каталога (CatalogActivity): «назад» возвращает в каталог. */
@@ -6497,9 +6633,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         // msg2766: кнопка «Голос» нижнего ряда читалки — скрывается конструктором.
         internal const val KEY_UI_VOICE = "ui_voice"
 
-        // #101: кнопка «⋮ Ещё» в читалке — открывает меню «Действия». Входит
         // в конструктор ui_*: выключена — кнопки нет и история переходов не копится.
-        internal const val KEY_UI_MORE = "ui_more"
 
         // #99: останавливать чтение, когда отключаются наушники
         // (ACTION_AUDIO_BECOMING_NOISY). Default ВКЛ — так сейчас себя ведёт
@@ -6614,7 +6748,7 @@ class MainActivity : AppCompatActivity(), ReaderEngine.Host {
         /** «15 предложений» в правильной форме — общая для названий пункта палитры,
          *  строк настроек и пункта гарнитуры. */
         internal fun sentencesPhrase(ctx: Context, n: Int): String =
-            ctx.resources.getQuantityString(R.plurals.sentences_n, n, n)
+            ctx.qtyPlural(R.plurals.sentences_n, n)
 
         // msg2695/2699: долгое нажатие кнопки «▶» (играть/пауза). Значение pref — одна
         // из PLAY_LONG_*. По умолчанию PLAY_LONG_SLEEP — долгое нажатие открывает

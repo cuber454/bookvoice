@@ -37,6 +37,7 @@ import androidx.core.view.doOnLayout
 import com.cuber.bookvoice.databinding.ActivitySettingsBinding
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
+import java.util.Locale
 import androidx.core.net.toUri
 
 /** Разделы настроек (0.3.32): главный экран — список групп, внутри — свой короткий список. */
@@ -59,7 +60,11 @@ private enum class Group(@param:StringRes val titleRes: Int, @param:StringRes va
 }
 
 private enum class Subsection(val parent: Group) {
-    CONTROLS(Group.START), BACKUP(Group.LIBRARY), SYNC(Group.LIBRARY), SHOW(Group.READER),
+    BACKUP(Group.LIBRARY), SYNC(Group.LIBRARY), SHOW(Group.READER),
+    /** «Системные кнопки» внутри «Экрана книги» (20.12.2026, просьба Сержа):
+     *  прежняя кнопка-цикл из трёх значений стала подразделом, где выбранный
+     *  способ помечен. */
+    BARS(Group.READER),
 }
 
 /**
@@ -133,21 +138,18 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
     // Строки-резюме кнопок гарнитуры „назад/вперёд“ (msg2136).
     private var headsetPrevRow: Button? = null
     private var headsetNextRow: Button? = null
-    // msg5685/5699: «Кнопки и жесты» — подраздел «Управления». В списке раздела
-    // остаётся строка-переход. Раньше так жили только кнопки гарнитуры
-    // (controlsGroupRow), теперь туда же уехали свайпы, действия четырёх кнопок
-    // читалки и прыжок — из «Экрана книги» и из общего списка «Управления».
-    private var controlsGroupRow: Button? = null
+    // 20.12.2026 (просьба Сержа): подраздела «Кнопки и жесты» внутри «Управления»
+    // больше нет — раздел называется «Кнопки и жесты» и содержит всё сразу, поэтому
+    // строка-переход controlsGroupRow удалена.
     // Строки-резюме блока «После звонка» (#98).
     private var afterCallRow: Button? = null
     // Строка-резюме «Отступать назад при старте» (msg2093, раздел «Чтение»).
     private var startRewindRow: Button? = null
-    // 30.09.2026: строки-выборы раздела «Чтение» вместо пачек галочек —
-    // «читать сразу после перехода» (jumpPlayRow). Строки «что останавливает
-    // чтение» и «что прокрутка делает с местом и голосом» в тот же вечер стали
-    // тремя галочками и одной галочкой: окна у них больше нет.
-    private var jumpPlayRow: Button? = null
-    private val jumpPlayBoxes = ArrayList<SwitchCompat>()
+    // 30.09.2026: строки-выборы раздела «Чтение» вместо пачек галочек. С 20.12.2026
+    // строка-выбор «читать сразу после перехода» убрана: одна галочка пишет все пять
+    // ключей (см. [addCheckMulti]). Строки «что останавливает чтение» и «что
+    // прокрутка делает с местом и голосом» в тот же вечер стали тремя галочками и
+    // одной галочкой: окна у них больше нет.
     // 29.10.2026: строки «Пауза между фразами» здесь больше нет — она переехала
     // в набор «Голос» (только для способа «файлами», см. VoicePicker.pauseRow).
     // 06.10.2026: строки-значения раздела «Экспериментальные настройки». Держим
@@ -189,6 +191,9 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
     // msg5931: строка «Системные кнопки» в разделе «Экран книги» — показывать /
     // скрывать во время чтения / скрывать, пока открыта книга.
     private var readerBarsRow: Button? = null
+    /** Строки подраздела «Системные кнопки» (20.12.2026): чтобы пометить выбранный
+     *  способ сразу, не пересобирая экран (пересборка сбросила бы фокус диктора). */
+    private val barRows = ArrayList<RadioButton>()
     // 15.10.2026: строка «Разбор книги» (раздел «Чтение»). Подсказка строки
     // называет ВЫБРАННЫЙ режим, поэтому ссылку держим: после выбора в диалоге
     // переписываем только её текст ([refreshRows]), иначе подпись осталась бы
@@ -273,8 +278,9 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         Triple(R.string.ui_bookmark_title, MainActivity.KEY_UI_BOOKMARK, true),
         Triple(R.string.ui_speed_title, MainActivity.KEY_UI_SPEED, true),
         Triple(R.string.ui_search_title, MainActivity.KEY_UI_SEARCH, true),
-        // #101: «⋮ Ещё» в читалке — меню «Действия» (вернуться на предыдущее место).
-        Triple(R.string.ui_more_title, MainActivity.KEY_UI_MORE, true),
+        // 20.12.2026 (просьба Сержа): строки «Кнопка „Ещё“» здесь больше нет — кнопка
+        // видна всегда. Через неё идут «Действия» диктора, словарь и «Отправить лог»,
+        // и спрятать их значило отрезать человеку дорогу к настройкам без возврата.
     )
 
     /** Смена папки с книгами — SAF-дерево выбирает хост (у страницы нет своего
@@ -432,18 +438,7 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         })
         val fromSubsection = subsection
         subsection = null
-        if (fromSubsection == Subsection.CONTROLS) {
-            // msg2527: вернуться из подраздела в список «Управления». Перестроить
-            // раздел и поставить фокус на строку «Кнопки и жесты»
-            // (как focusGroupButton после «назад» из раздела — msg1468). openGroup
-            // здесь не зовём: он объявляет заголовок «Управление» ещё раз.
-            screenTitle(getString(Group.START.titleRes))
-            content().removeAllViews()
-            buildStartGroup()
-            refreshRows()
-            scrollTop()
-            controlsGroupRow?.let { TabNav.refocusAfterRebuild(binding.content, it) }
-        } else if (fromSubsection == Subsection.BACKUP || fromSubsection == Subsection.SYNC) {
+        if (fromSubsection == Subsection.BACKUP || fromSubsection == Subsection.SYNC) {
             // 0.4.86 (msg7020): из подраздела — назад в «Библиотеку», фокусом на
             // ту строку, из которой вошли. openGroup здесь не зовём: он объявил бы
             // заголовок «Библиотека» ещё раз.
@@ -455,16 +450,18 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
             scrollTop()
             val row = if (fromSubsection == Subsection.BACKUP) backupGroupRow else syncGroupRow
             row?.let { TabNav.refocusAfterRebuild(binding.content, it) }
-        } else if (fromSubsection == Subsection.SHOW) {
+        } else if (fromSubsection == Subsection.SHOW || fromSubsection == Subsection.BARS) {
             // 0.4.86 (msg7026): назад из «Что показывать» — в «Экран книги»,
-            // фокусом на строку подраздела.
+            // фокусом на строку подраздела. С 20.12.2026 так же возвращается и
+            // подраздел «Системные кнопки», только фокус садится на свою строку.
             forgetSubRows()
             screenTitle(getString(Group.READER.titleRes))
             content().removeAllViews()
             buildReaderGroup()
             refreshRows()
             scrollTop()
-            showGroupRow?.let { TabNav.refocusAfterRebuild(binding.content, it) }
+            val row = if (fromSubsection == Subsection.SHOW) showGroupRow else readerBarsRow
+            row?.let { TabNav.refocusAfterRebuild(binding.content, it) }
         } else if (group != null) {
             showMenu(group)
         } else {
@@ -531,27 +528,9 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         Group.values().forEach { g ->
             if (g != Group.EXPERIMENTAL || ExpertPrefs.isOn(act)) addGroupButton(g)
         }
-        // msg4476: энергетические запреты — первой из «не разделов». Тестеры на
-        // Poco и realme жаловались, что с заблокированным экраном чтение
-        // замирает: система душит приложение, а разрешение «не ограничивать
-        // батарею» вынимает его из Doze. Строка стоит в корне, а не в разделе:
-        // это не настройка чтения, а разговор с системой.
-        // msg4709: раньше строка сразу звала системный запрос, но на прошивке
-        // дверей несколько (автозапуск, фоновая активность, ограничение у
-        // движка речи) — открываем окно «Не засыпать»: там состояние и все
-        // дороги. Подсказкой остаётся тот же статус: он виден, не заходя.
-        bgRow = addMenuRow(getString(R.string.sleep_title), bgHint()) {
-            startActivity(Intent(act, SleepWindowActivity::class.java))
-        }
-        // 29.10.2026 (просьба Сержа: «не устраивает долгая дорога» до замены).
-        // Словарь произношения — СТРОКОЙ КОРНЯ, в один шаг: прежде дорога была
-        // Настройки → «Голос» → пролистать раздел → «Словарь произношения», а от
-        // неверно прочитанного слова человек хочет избавиться сразу. Строка в
-        // «Голосе» осталась на месте (там её ищут, когда правят звук), это не
-        // вторая настройка, а вторая дверь — как у панели «Голос» из книги.
-        dictRootRow = addMenuRow(getString(R.string.dict_title), dictRootHint()) {
-            act.startActivity(Intent(act, DictActivity::class.java))
-        }
+        // 20.12.2026 (просьба Сержа): строки «Не засыпать» и «Словарь
+        // произношения» ушли из корня в «Разное» — корень должен быть списком
+        // разделов, а не смешанным списком разделов и отдельных настроек.
         // msg3921: группа обсуждения — отдельной строкой корня, в один шаг от
         // входа в настройки. Раньше вход был кнопкой внутри «О программы»
         // (msg3903); вынесен сюда по просьбе Сергея — до группы надо было
@@ -966,15 +945,16 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         }
 
         override fun voiceApplied(v: Voice, lang: String?) {
-            val e = prefs.edit().putString(MainActivity.KEY_VOICE, v.name)
-            // 29.10.2026 (жалоба Сержа по скриншоту: «выбрал белорусский голос, а
-            // в строке „Язык“ остался русский»). Раньше язык не переписывался,
-            // если не совпадал с прежним выбором, и в настройках оставалась пара
-            // «ru + белорусский голос» — язык строки и язык записи расходились с
-            // тем, что человек слышит. Выбранный ГОЛОС конкретнее языка-фильтра,
-            // поэтому его язык пишем всегда; [lang] из набора — тот же код.
-            e.putString(MainActivity.KEY_VOICE_LANG, lang ?: VoicePick.codeOf(v))
-            e.apply()
+            prefs.edit {
+                putString(MainActivity.KEY_VOICE, v.name)
+                // 29.10.2026 (жалоба Сержа по скриншоту: «выбрал белорусский голос, а
+                // в строке „Язык“ остался русский»). Раньше язык не переписывался,
+                // если не совпадал с прежним выбором, и в настройках оставалась пара
+                // «ru + белорусский голос» — язык строки и язык записи расходились с
+                // тем, что человек слышит. Выбранный ГОЛОС конкретнее языка-фильтра,
+                // поэтому его язык пишем всегда; [lang] из набора — тот же код.
+                putString(MainActivity.KEY_VOICE_LANG, lang ?: VoicePick.codeOf(v))
+            }
             settingsPlayer()?.selectVoice(v.name)
             // Проба голоса на текущей фразе книги — только в окне читалки
             // (19.10.2026); здесь звучит образец фразы, см. VoicePicker.playSample.
@@ -1072,25 +1052,17 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         // msg2093: «Отступать назад при старте» — начать на N предложений раньше
         // места остановки, чтобы вспомнить, что было. Выключено по умолчанию.
         startRewindRow = addValueButton { pickStartRewind() }
-        // 29.09.2026 (просьба Сержа): одно слово о структуре текста — «Абзац» и
-        // «Разделитель». Стоит здесь, а не в «Переходах»: это про то, что
-        // слышно, когда идёшь по книге.
-        addCheck(
-            R.string.line_names_title, MainActivity.KEY_LINE_NAMES, true,
-            hintRes = R.string.line_names_hint,
+        // 20.12.2026 (просьба Сержа): галочка «Названия строк в тексте» убрана —
+        // слова «Абзац» и «Разделитель» диктор говорит всегда (см. [KEY_LINE_NAMES]
+        // в MainActivity: настройка больше не рулится).
+        // Переходы (тап, оглавление, закладка, поиск, листание) — ОДНА галочка
+        // вместо строки-выбора с четырьмя наборами и пятью скрытыми галочками
+        // (просьба Сержа 20.12.2026: «странный подраздел, в нём дублируются
+        // настройки»). Пишет все пять ключов разом, старый набор не теряется.
+        addCheckMulti(
+            R.string.jump_play_check, jumpPlayKeys, def = true,
+            hintRes = R.string.jump_play_hint,
         )
-        // Переходы (тап, оглавление, закладка, поиск, кнопки) — один выбор вместо
-        // пяти галочек (30.09.2026).
-        jumpPlayRow = addValueButton { pickJumpPlay() }
-        jumpPlayBoxes.clear()
-        val jumpTitles = listOf(
-            R.string.tap_to_play_title, R.string.toc_play_title, R.string.bm_play_title,
-            R.string.search_play_title, R.string.nav_play_title,
-        )
-        for ((key, title) in jumpPlayKeys.zip(jumpTitles)) {
-            jumpPlayBoxes.add(addCheck(title, key, true) { refreshJumpPlayRow() })
-        }
-        refreshJumpPlayDetails()
 
         // 30.09.2026 (Серж: «„Звук и стыки“ — дурацкая формулировка, вообще
         // убирай»): заголовок убран, строки про звук идут сразу за строками
@@ -1175,17 +1147,13 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
 
     // ---------------- «Чтение»: строки-выборы (30.09.2026) ----------------
 
-    /** Состояние «показывать галочки переходов врозь»: либо человек сам выбрал
-     *  «Настроить по отдельности», либо у него стоит набор, которого нет среди
-     *  готовых (например, достался от прежних сборок с пятью галочками) —
-     *  тогда галочки показываем сразу, чтобы его набор было видно и можно было
-     *  поправить. Это состояние самого раздела, а не настройка чтения: живёт в
-     *  prefs, чтобы список не схлопывался при каждом заходе в «Чтение». */
-    private fun jumpPlayDetail(): Boolean =
-        jumpPlayPreset() < 0 || prefs.getBoolean("reading_jump_play_detail", false)
-
     /** Пять переходов, у каждого до 30.09.2026 была своя галочка «читать сразу».
-     *  Порядок тот же, что был у галочек в разделе. */
+     *  Порядок тот же, что был у галочек в разделе. С 20.12.2026 все пять пишет
+     *  одна галочка [R.string.jump_play_check] (см. [addCheckMulti]); чтение
+     *  по-прежнему спрашивает каждый ключ на месте, поэтому прежний набор человека
+     *  не пропадает, а второй двери на тот же вопрос в настройках нет.
+     *  Прежние jumpPlayPreset, jumpPlayLabel, refreshJumpPlayDetails и окно
+     *  pickJumpPlay удалены вместе со строкой-выбором. */
     private val jumpPlayKeys = listOf(
         MainActivity.KEY_TAP_TO_PLAY,
         MainActivity.KEY_TOC_PLAY,
@@ -1193,82 +1161,6 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         MainActivity.KEY_SEARCH_PLAY,
         MainActivity.KEY_NAV_PLAY,
     )
-
-    /** Номер готового набора: 0 — везде, 1 — только тап и оглавление, 2 — нигде.
-     *  Минус единица — набор свой, его одним словом не назвать. */
-    private fun jumpPlayPreset(): Int {
-        val on = jumpPlayKeys.map { prefs.getBoolean(it, true) }
-        return when {
-            on.all { it } -> 0
-            on.none { it } -> 2
-            on == listOf(true, true, false, false, false) -> 1
-            else -> -1
-        }
-    }
-
-    /** Резюме строки «Читать сразу после перехода»: готовый набор называем по
-     *  имени, свой — «По отдельности» (тогда галочки и разворачиваются). */
-    private fun jumpPlayLabel(): String = getString(
-        when (jumpPlayPreset()) {
-            0 -> R.string.jump_play_all
-            1 -> R.string.jump_play_tap_toc
-            2 -> R.string.jump_play_none
-            else -> R.string.jump_play_custom
-        }
-    )
-
-    private fun refreshJumpPlayRow() {
-        jumpPlayRow?.text = valueLine(getString(R.string.jump_play_title), jumpPlayLabel())
-    }
-
-    private fun refreshJumpPlayDetails() {
-        val visibility = if (jumpPlayDetail()) View.VISIBLE else View.GONE
-        jumpPlayBoxes.forEachIndexed { index, box ->
-            box.isChecked = prefs.getBoolean(jumpPlayKeys[index], true)
-            box.visibility = visibility
-        }
-        refreshJumpPlayRow()
-    }
-
-    /** Окно выбора: три готовых набора и «настроить по отдельности». */
-    private fun pickJumpPlay() {
-        val items = arrayOf(
-            getString(R.string.jump_play_all),
-            getString(R.string.jump_play_tap_toc),
-            getString(R.string.jump_play_none),
-            getString(R.string.jump_play_detail),
-        )
-        MaterialAlertDialogBuilder(act)
-            .setTitle(R.string.jump_play_dialog)
-            .setSingleChoiceItems(items, if (jumpPlayDetail()) 3 else jumpPlayPreset()) { d, which ->
-                val e = prefs.edit()
-                when (which) {
-                    0 -> {
-                        for (k in jumpPlayKeys) e.putBoolean(k, true)
-                        e.putBoolean("reading_jump_play_detail", false)
-                    }
-                    1 -> {
-                        e.putBoolean(MainActivity.KEY_TAP_TO_PLAY, true)
-                        e.putBoolean(MainActivity.KEY_TOC_PLAY, true)
-                        e.putBoolean(MainActivity.KEY_BM_PLAY, false)
-                        e.putBoolean(MainActivity.KEY_SEARCH_PLAY, false)
-                        e.putBoolean(MainActivity.KEY_NAV_PLAY, false)
-                        e.putBoolean("reading_jump_play_detail", false)
-                    }
-                    2 -> {
-                        for (k in jumpPlayKeys) e.putBoolean(k, false)
-                        e.putBoolean("reading_jump_play_detail", false)
-                    }
-                    else -> e.putBoolean("reading_jump_play_detail", true)
-                }
-                e.apply()
-                Diag.log(act, "reading", "«Чтение»: читать сразу после перехода — ${jumpPlayLabel()}")
-                d.dismiss()
-                refreshJumpPlayDetails()
-            }
-            .setNegativeButton(R.string.toc_close, null)
-            .show()
-    }
 
     // 30.09.2026: окна «что останавливает чтение» и «что прокрутка делает с
     // местом и голосом» убраны — вместо них галочки прямо в разделе (см.
@@ -1474,8 +1366,67 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
 
         // msg5923/5931: системные кнопки («назад/домой/недавние») — тоже про то,
         // что видно на экране книги. Строка последняя в разделе.
-        readerBarsRow = addValueButton { cycleReaderBars() }
+        // 20.12.2026 (просьба Сержа): раньше это была кнопка-цикл из трёх значений —
+        // нажал не туда, и чтобы вернуться, надо крутить дальше, а диктор говорил
+        // инфинитив («показывать»). Теперь это подраздел: заходишь и выбираешь
+        // способ, текущий помечен.
+        readerBarsRow = addMenuRow(
+            getString(R.string.reader_bars_title),
+            getString(R.string.reader_bars_now, readerBarsLabel()),
+        ) { openBarsSub() }
     }
+
+    /** Подраздел «Системные кнопки» (20.12.2026, просьба Сержа): три способа,
+     *  выбор одним касанием, текущий помечен радиодоткой — диктор говорит
+     *  «выбрано». Значение применяется сразу, как это делал прежний цикл. */
+    private fun openBarsSub() {
+        subsection = Subsection.BARS
+        screenTitle(getString(R.string.reader_bars_title))
+        content().removeAllViews()
+        addHint(getString(R.string.reader_bars_intro))
+        barRows.clear()
+        for (value in readerBarsValues) {
+            barRows.add(
+                RadioButton(act).apply {
+                    text = readerBarsOptionLabel(value)
+                    textSize = 17f
+                    isChecked = readerBarsMode() == value
+                    setPadding(dp(8), dp(10), dp(8), dp(10))
+                    setOnClickListener { setBarsMode(value) }
+                }.also { content().addView(it, lp()) }
+            )
+        }
+        scrollTop()
+        binding.tvTitle.showStatus(getString(R.string.reader_bars_title))
+    }
+
+    /** Выбранный способ: запомнить, применить, пометить остальные строки и сказать словами. */
+    private fun setBarsMode(value: Int) {
+        prefs.edit { putInt(MainActivity.KEY_READER_BARS, value) }
+        ReaderBars.sync()
+        Diag.log(act, "ui", "системные кнопки: ${readerBarsOptionLabel(value)}")
+        barRows.forEachIndexed { index, rb -> rb.isChecked = readerBarsValues[index] == value }
+        readerBarsRow?.text = valueLine(
+            getString(R.string.reader_bars_title),
+            getString(R.string.reader_bars_now, readerBarsLabel()),
+        )
+        val hint = readerBarsHint()
+        binding.tvTitle.showStatus(
+            listOfNotNull(
+                getString(R.string.reader_bars_now, readerBarsLabel()),
+                hint,
+            ).joinToString(". ")
+        )
+    }
+
+    /** Название способа словами, с заглавной — как он стоит в списке. */
+    private fun readerBarsOptionLabel(value: Int): String = getString(
+        when (value) {
+            MainActivity.BARS_HIDE_READING -> R.string.reader_bars_reading
+            MainActivity.BARS_HIDE_BOOK -> R.string.reader_bars_book
+            else -> R.string.reader_bars_show
+        }
+    )
 
     // 30.09.2026: строки «простой экран» (msg5730) убраны (Серж: «в меню книги
     // убери две настройки — показывать только нужное и показывать все кнопки»).
@@ -1553,17 +1504,24 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
     private fun pickParseMode() {
         val modes = arrayOf(ParsePrefs.MODE_FILE, ParsePrefs.MODE_RULES)
         val labels = modes.map { parseModeLabel(it) }.toTypedArray()
+        // 20.12.2026 (просьба Сержа): раньше это был просто список из двух строк, и
+        // ни одна не была помечена — диктор не мог сказать, какой способ стоит
+        // сейчас. Теперь те же два способа лежат списком ОДНОГО выбора
+        // (setSingleChoiceItems): у выбранного стоит пометка, а внизу — «Закрыть».
+        val cur = modes.indexOf(ParsePrefs.mode(act)).coerceAtLeast(0)
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.settings_parse_title)
-            .setItems(labels) { _, which ->
+            .setSingleChoiceItems(labels, cur) { d, which ->
                 val mode = modes[which]
                 ParsePrefs.setMode(act, mode)
                 Diag.log(act, "ui", "разбор книги: ${parseModeLabel(mode)}")
+                d.dismiss()
                 refreshRows()
                 binding.tvTitle.showStatus(
                     getString(R.string.settings_parse_changed, parseModeLabel(mode))
                 )
             }
+            .setNegativeButton(R.string.toc_close, null)
             .show()
     }
 
@@ -1581,10 +1539,11 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         val sub = state.getString("settings_subsection")
         val savedSubsection = Subsection.entries.firstOrNull { it.name == sub && it.parent == g }
         when (savedSubsection) {
-            Subsection.CONTROLS -> openControlsSub()
+
             Subsection.BACKUP -> openBackupSub()
             Subsection.SYNC -> openSyncSub()
             Subsection.SHOW -> openShowSub()
+            Subsection.BARS -> openBarsSub()
             null -> Unit
         }
         binding.scroll.doOnLayout {
@@ -1807,33 +1766,56 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         MainActivity.gestureActionLabel(act, prefs, id ?: "")
 
 
+    /** Раздел «Кнопки и жесты» (20.12.2026, просьба Сержа). Раньше это были ДВЕ
+     *  двери на одно: раздел «Управление» со строкой «Кнопки и жесты» внутри, а
+     *  подсказки у них пересказывали друг друга. Теперь один раздел, в нём всё,
+     *  чем человек управляет чтением, кроме самого экрана: вибрация, свайпы,
+     *  короткое и долгое нажатие каждой кнопки, гарнитура, прыжок и выход
+     *  кнопкой «назад». Подраздел openControlsSub удалён вместе со строкой-
+     *  переходом; «Стартовый экран» переехал в «Разное» — он не про кнопки. */
     private fun buildStartGroup() {
         // msg1254: тактильное подтверждение действий (книга удалена/скачана, копия,
         // закладка/цитата и т.д.). Один общий рубильник — снял галочку, вибраций нет.
         addCheck(R.string.vibrate_title, Vibra.KEY_VIBRATE, true)
-        startRow = addValueButton {
+        addHeading(getString(R.string.controls_section_swipes))
+        addGestureRows()
+        // msg2695/2699: долгое нажатие кнопки «▶» стоит рядом с остальными
+        // назначаемыми кнопками, а не отдельной строкой в другом разделе.
+        val playLongOptions = listOf(
+            getString(R.string.play_long_sleep) to MainActivity.PLAY_LONG_SLEEP,
+            getString(R.string.play_long_off) to MainActivity.PLAY_LONG_OFF,
+        )
+        addHeading(getString(R.string.controls_section_buttons))
+        playLongRow = addValueButton {
+            val cur = prefs.getString(MainActivity.KEY_PLAY_LONG, MainActivity.PLAY_LONG_SLEEP)
+                ?: MainActivity.PLAY_LONG_SLEEP
+            val checked = playLongOptions.indexOfFirst { it.second == cur }.coerceAtLeast(0)
             MaterialAlertDialogBuilder(act)
-                .setTitle(R.string.start_screen_dialog)
-                .setSingleChoiceItems(
-                    arrayOf(
-                        getString(R.string.start_screen_library),
-                        getString(R.string.start_screen_last),
-                    ),
-                    startIndex(),
-                ) { d, which ->
-                    prefs.edit {
-                        putString(
-                            MainActivity.KEY_START,
-                            if (which == 0) MainActivity.START_LIBRARY else MainActivity.START_LAST,
-                        )
-                    }
+                .setTitle(R.string.play_long_dialog)
+                .setSingleChoiceItems(playLongOptions.map { it.first }.toTypedArray(), checked) { d, which ->
+                    prefs.edit { putString(MainActivity.KEY_PLAY_LONG, playLongOptions[which].second) }
                     d.dismiss()
                     refreshRows()
                 }
                 .setNegativeButton(R.string.toc_close, null)
                 .show()
         }
-        // #43: куда уходить кнопкой «назад» из открытой книги.
+        // msg5266: у каждой из четырёх кнопок читалки два действия — короткое и
+        // долгое нажатие; оба выбираются здесь из той же палитры, что у свайпов.
+        addReaderButtonRows()
+        // msg2527: кнопки гарнитуры жили отдельным подразделом — теперь стоят
+        // строками здесь, третьего уровня в настройках не осталось.
+        addHeading(getString(R.string.controls_section_headset))
+        addHeadsetRows()
+        // msg5234: прыжок — шаг сразу на несколько предложений, число выбирается
+        // здесь (своё для «вперёд» и «назад»), а сам прыжок появляется пунктом в
+        // общем списке действий — на кнопке читалки, на свайпе и на кнопке
+        // гарнитуры. Подсказки под заголовком больше нет.
+        addHeading(getString(R.string.controls_section_jump))
+        jumpFwdRow = addValueButton { pickJumpSteps(MainActivity.KEY_JUMP_FWD, forward = true) }
+        jumpBackRow = addValueButton { pickJumpSteps(MainActivity.KEY_JUMP_BACK, forward = false) }
+        // #43: куда уходить кнопкой «назад» из открытой книги. Стоит последней:
+        // это про выход, а не про переходы по тексту.
         exitRow = addValueButton {
             MaterialAlertDialogBuilder(act)
                 .setTitle(R.string.exit_dialog)
@@ -1856,78 +1838,32 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
                 .setNegativeButton(R.string.toc_close, null)
                 .show()
         }
-        // msg5220/5224: строк «Кнопки назад и далее шагают по» и «Кнопки глав
-        // шагают» здесь больше нет — шаг стал самим действием кнопки, и
-        // назначается он долгим нажатием на самой кнопке в читалке.
-        // msg2695/2699: долгое нажатие кнопки «▶». Опция живёт здесь же, где остальные
-        // назначаемые кнопки. Значение — MainActivity.PLAY_LONG_*; по умолчанию таймер сна.
-        val playLongOptions = listOf(
-            getString(R.string.play_long_sleep) to MainActivity.PLAY_LONG_SLEEP,
-            getString(R.string.play_long_off) to MainActivity.PLAY_LONG_OFF,
-        )
-        playLongRow = addValueButton {
-            val cur = prefs.getString(MainActivity.KEY_PLAY_LONG, MainActivity.PLAY_LONG_SLEEP)
-                ?: MainActivity.PLAY_LONG_SLEEP
-            val checked = playLongOptions.indexOfFirst { it.second == cur }.coerceAtLeast(0)
+    }
+
+    /** Строка «Стартовый экран» (переехала в «Разное» 20.12.2026, просьба Сержа). */
+    private fun buildStartScreenRow() {
+        startRow = addValueButton {
             MaterialAlertDialogBuilder(act)
-                .setTitle(R.string.play_long_dialog)
-                .setSingleChoiceItems(playLongOptions.map { it.first }.toTypedArray(), checked) { d, which ->
-                    prefs.edit { putString(MainActivity.KEY_PLAY_LONG, playLongOptions[which].second) }
+                .setTitle(R.string.start_screen_dialog)
+                .setSingleChoiceItems(
+                    arrayOf(
+                        getString(R.string.start_screen_library),
+                        getString(R.string.start_screen_last),
+                    ),
+                    startIndex(),
+                ) { d, which ->
+                    prefs.edit {
+                        putString(
+                            MainActivity.KEY_START,
+                            if (which == 0) MainActivity.START_LIBRARY else MainActivity.START_LAST,
+                        )
+                    }
                     d.dismiss()
                     refreshRows()
                 }
                 .setNegativeButton(R.string.toc_close, null)
                 .show()
         }
-        // msg5685/5699: свайпы, действия четырёх кнопок читалки, кнопки гарнитуры
-        // и прыжок уехали в подраздел «Кнопки и жесты» — всё это про одно: чем
-        // человек управляет чтением, кроме экрана. Раньше свайпы и действия кнопок
-        // лежали здесь вперемешку со стартовым экраном, действия — ещё и в «Экране
-        // книги», а гарнитура — на третьем уровне. В списке «Управления» остаётся
-        // строка-переход (двухуровневая навигация, как из корня в раздел).
-        controlsGroupRow = addMenuRow(
-            getString(R.string.controls_group_title),
-            getString(R.string.controls_group_hint),
-        ) { openControlsSub() }
-    }
-
-    /** msg5685/5699: открыть подраздел «Кнопки и жесты» внутри «Управления».
-     *  Заголовок окна — имя подраздела, контент — четыре группы строк с общим
-     *  заголовком-картой перед каждой: свайпы, действия кнопок читалки, кнопки
-     *  гарнитуры, прыжок. Возврат «назад» ведёт в список «Управления»
-     *  (onBackKey), а не в корень. */
-    private fun openControlsSub() {
-        subsection = Subsection.CONTROLS
-        screenTitle(getString(R.string.controls_group_title))
-        content().removeAllViews()
-        // 30.09.2026: подсказок в подразделе нет вовсе (Серж: «в разделе жесты и
-        // кнопки убери строки с подсказками»). Убраны три отдельные остановки:
-        // карта прыжков (`controls_jumps_hint`), объяснение про четыре кнопки
-        // читалки (`reader_actions_hint`) и подсказка про прыжок (`jump_hint`).
-        // Заголовки групп (свайпы, кнопки на экране, кнопки гарнитуры, прыжок)
-        // остаются: по ним слышно, где что.
-        addHeading(getString(R.string.controls_section_swipes))
-        addGestureRows()
-        // msg5266: у каждой из четырёх кнопок читалки два действия — короткое и
-        // долгое нажатие; оба выбираются здесь из той же палитры, что у свайпов.
-        // Список по долгому нажатию на самой кнопке убран.
-        // msg5707: сюда же переехала галочка «видна» — три строки на кнопку.
-        addHeading(getString(R.string.controls_section_buttons))
-        addReaderButtonRows()
-        // msg2527: кнопки гарнитуры жили отдельным подразделом — теперь стоят
-        // строками здесь, третьего уровня в настройках не осталось.
-        addHeading(getString(R.string.controls_section_headset))
-        addHeadsetRows()
-        // msg5234: прыжок — шаг сразу на несколько предложений, число выбирается
-        // здесь (своё для «вперёд» и «назад»), а сам прыжок появляется пунктом в
-        // общем списке действий — на кнопке читалки, на свайпе и на кнопке
-        // гарнитуры. Подсказки под заголовком больше нет.
-        addHeading(getString(R.string.controls_section_jump))
-        jumpFwdRow = addValueButton { pickJumpSteps(MainActivity.KEY_JUMP_FWD, forward = true) }
-        jumpBackRow = addValueButton { pickJumpSteps(MainActivity.KEY_JUMP_BACK, forward = false) }
-        refreshRows()
-        scrollTop()
-        binding.tvTitle.showStatus(getString(R.string.controls_group_title))
     }
 
     private fun buildLibraryGroup() {
@@ -1952,6 +1888,15 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
             ReaderEngine.KEY_ASK_DELETE_END,
             ReaderEngine.ASK_DELETE_END_DEFAULT,
         )
+        // 16.12.2026 (просьба Сержа): в конце книги серии предлагать следующую.
+        // Рядом с вопросом про удаление дочитанной — это тот же момент и то же
+        // окно, держать их врозь значит заставлять человека искать.
+        addCheck(
+            R.string.next_series_title,
+            MainActivity.KEY_NEXT_SERIES,
+            true,
+            R.string.next_series_hint,
+        )
         // Обложки карточек-сетки (23.09.2026): владелец просил и обложки, и
         // галочку, чтобы их выключать. Стоит первой в разделе — новое ищут
         // сверху. Работает только в виде «Сетка»; список остаётся строками,
@@ -1969,6 +1914,16 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
             R.string.lib_swipe_title,
             LibraryActivity.KEY_LIB_SWIPE,
             LibraryActivity.LIB_SWIPE_DEFAULT,
+        )
+        // 16.12.2026, просьба Сержа: «если книг автора в серии больше одной —
+        // сворачиваемый список, чтобы они не сваливались в один». Группы работают
+        // на любой вкладке и в обоих видах; снятая галочка возвращает плоский список
+        // книг — откат в одно касание, потому что группировка меняет порядок показа.
+        addCheck(
+            R.string.lib_series_groups_title,
+            LibraryActivity.KEY_LIB_SERIES_GROUPS,
+            true,
+            R.string.lib_series_groups_hint,
         )
         // 30.09.2026: подсказки у этой галочки больше нет — из названия всё
         // понятно (Серж: «некоторые пункты вообще очевидные»).
@@ -2034,6 +1989,16 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         // он лежит в filesDir, то есть в данных приложения, а не в кэше.
         cacheRow = addValueButton { showCacheDialog() }
 
+        // 16.12.2026 (просьба Сержа): полка помнит убранное, чтобы докачка серии не
+        // вернула прочитанное. Память должна быть видимой и очищаемой — иначе это
+        // чёрный ящик, который человек не может ни проверить, ни сбросить.
+        val removed = RemovedLog.count(act)
+        addMenuRow(
+            getString(R.string.removed_log_title),
+            if (removed == 0) getString(R.string.removed_log_empty)
+            else act.qtyPlural(R.plurals.removed_log_count, removed),
+        ) { showRemovedLogDialog() }
+
         // Резервная копия и синхронизация — каждый своим подразделом (0.4.86,
         // msg7020). Раньше обе жили прямо здесь: четыре строки копий и девять
         // строк синхронизации подряд, семнадцать остановок, и слушать их каждый
@@ -2064,17 +2029,29 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         screenTitle(getString(R.string.show_group_title))
         content().removeAllViews()
         addHint(getString(R.string.reader_group_hint))
-        readerUi.forEach { (res, key, def) -> addCheck(res, key, def) }
-        // 12.11.2026, просьба Сержа: «может, настройку добавить, чтобы
-        // настраивался этот статус — какие-то варианты, чтобы были предложения».
-        // Стоит СРАЗУ под галочкой строки места: там решают, ВИДНА ли строка, а
-        // здесь — что в ней написано.
-        placeLineRow = addValueButton { pickPlaceLine() }
+        // 20.12.2026 (просьба Сержа): строка «что писать в строке места» стояла
+        // ПОСЛЕ всех галочек, хотя относилась к одной из них, — человек искал её
+        // внизу и находил не сразу. Теперь она встаёт прямо под галочкой, которая
+        // эту строку показывает или прячет.
+        // Кнопка «Ещё» (msg3061, #101) из списка убрана: через неё открываются
+        // «Действия» диктора, словарь и отправка журнала, и спрятанная она отрезала
+        // дорогу к этим вещам, а найти снятую галочку слепому человеку почти
+        // невозможно. Кнопка видна всегда (см. MainActivity.applyReaderUi).
+        for ((res, key, def) in readerUi) {
+            addCheck(res, key, def)
+            if (key == MainActivity.KEY_UI_POSITION) placeLineRow = addValueButton { pickPlaceLine() }
+        }
         refreshRows()
-        // Четыре кнопки читалки: своё имя у каждой — «нижняя левая кнопка: видна».
+        // Четыре кнопки читалки: своё имя у каждой — «нижняя левая кнопка», а
+        // видит человек состояние по самому переключателю (20.12.2026: слово
+        // «видна» из имени убрано — оно спорило с выключенным состоянием).
         for (b in MainActivity.READER_BUTTONS) {
             addCheckText(
-                getString(R.string.btn_visible_title, getString(b.posRes)),
+                // 20.12.2026: имя с заглавной, как у остальных галочек раздела, и без
+                // слова «видна» — оно спорило с выключенным состоянием.
+                getString(R.string.btn_visible_title, getString(b.posRes)).replaceFirstChar {
+                    if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
+                },
                 b.uiKey,
                 true,
             )
@@ -2199,6 +2176,7 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
      *  «Синхронизация» закрыты, ссылки на их строки мертвы, а [refreshRows]
      *  зовётся и из других мест — писать в мёртвые вьюхи нельзя. */
     private fun forgetSubRows() {
+        barRows.clear()
         backupDirRow = null
         backupAutoRow = null
         syncPlaceRow = null
@@ -2223,6 +2201,31 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         }
         content().addView(tv)
         return tv
+    }
+
+    /** Окно памяти убранного (16.12.2026): сколько книг полка считает прочитанными и
+     *  убраными, и одна кнопка, чтобы это забыть. После очистки раздел пересобирается
+     *  — строка обязана показать правду сразу, а не после выхода. */
+    private fun showRemovedLogDialog() {
+        val n = RemovedLog.count(act)
+        if (n == 0) {
+            toast(getString(R.string.removed_log_empty))
+            return
+        }
+        MaterialAlertDialogBuilder(act)
+            .setTitle(getString(R.string.removed_log_title))
+            .setMessage(
+                act.qtyPlural(R.plurals.removed_log_count, n) + "\n" +
+                    getString(R.string.removed_log_hint)
+            )
+            .setPositiveButton(R.string.removed_log_clear) { _, _ ->
+                RemovedLog.clear(act)
+                Diag.log(act, "ui", "память убранного очищена: записей было $n")
+                toast(getString(R.string.removed_log_cleared))
+                openGroup(Group.LIBRARY, announce = false)
+            }
+            .setNegativeButton(R.string.toc_close, null)
+            .show()
     }
 
     /** msg4895: сколько занял разобранный текст и его очистка. */
@@ -2253,12 +2256,30 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         sizeText(BookCache.usedBytes(act)),
     )
 
+    /** Раздел «Разное» (20.12.2026, просьба Сержа): сюда переехали «Стартовый
+     *  экран», «Не засыпать» и «Словарь произношения» — всё, что не относится ни к
+     *  голосу, ни к чтению, ни к экрану, ни к кнопкам, ни к библиотеке. Сначала
+     *  переключатель и три строки-настройки, потом кнопки действия. */
     private fun buildDiagGroup() {
         // Автопроверку обновлений держим флажком «включено / не включено»: у
         // незрячего одна галочка понятнее двух слов «Автоматически / Вручную»,
         // которые ещё надо различать на слух. Кнопка ручной проверки ниже
         // работает всегда, независимо от флажка.
         addCheck(R.string.update_auto_check, UpdateFlow.KEY_AUTO, UpdateFlow.isAuto(act))
+        buildStartScreenRow()
+        // msg4476: энергетические запреты. Тестеры на Poco и realme жаловались, что
+        // с заблокированным экраном чтение замирает: система душит приложение, а
+        // разрешение «не ограничивать батарею» вынимает его из Doze. Подсказкой
+        // стоит тот же статус: он слышен, не заходя внутрь (msg4709).
+        bgRow = addMenuRow(getString(R.string.sleep_title), bgHint()) {
+            startActivity(Intent(act, SleepWindowActivity::class.java))
+        }
+        // 29.10.2026: «Словарь произношения» — в один шаг от неверно прочитанного
+        // слова. Строка в «Голосе» осталась на месте, это вторая дверь к тому же
+        // окну, а не вторая настройка.
+        dictRootRow = addMenuRow(getString(R.string.dict_title), dictRootHint()) {
+            act.startActivity(Intent(act, DictActivity::class.java))
+        }
         addButton(getString(R.string.update_check)) { UpdateFlow.manual(act) }
         addButton(getString(R.string.diag_send)) { sendDiagLog() }
         addButton(getString(R.string.diag_clear)) {
@@ -2376,6 +2397,33 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         return cb
     }
 
+    /** Флажок-строка: текст в одну или две строки (подсказка — второй строкой того
+     *  же пункта, как у строк-разделов, см. addMenuRow), состояние — из prefs. */
+    private fun switchRow(
+        title: String,
+        hintRes: Int,
+        checked: Boolean,
+        onChange: (Boolean) -> Unit,
+    ): SwitchCompat {
+        val box = SwitchCompat(act).apply {
+            text = if (hintRes == 0) title else SpannableStringBuilder().apply {
+                append(title)
+                append("\n")
+                val hintStart = length
+                append(getString(hintRes))
+                setSpan(RelativeSizeSpan(0.76f), hintStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(Palette.DIM), hintStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            textSize = 17f
+            isChecked = checked
+            isClickable = true
+            setOnCheckedChangeListener { _, on -> onChange(on) }
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+        }
+        content().addView(box)
+        return box
+    }
+
     /** [onChange] — для галочек, которые надо не только запомнить, но и применить
      *  сразу: тихий поток живёт в движке, а не в prefs (msg5067). Параметр
      *  последний, поэтому трейлинг-лямбда попадает в него, а не в [def]. */
@@ -2386,30 +2434,25 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         hintRes: Int = 0,
         persist: Boolean = true,
         onChange: ((Boolean) -> Unit)? = null,
-    ): SwitchCompat {
-        val box = SwitchCompat(act).apply {
-            // Подсказка идёт второй строкой того же пункта (как у строк-разделов,
-            // см. addMenuRow): диктор читает её там же, где название, и лишней
-            // остановки в списке не появляется (29.09.2026, «Названия строк»).
-            text = if (hintRes == 0) getString(titleRes) else SpannableStringBuilder().apply {
-                append(getString(titleRes))
-                append("\n")
-                val hintStart = length
-                append(getString(hintRes))
-                setSpan(RelativeSizeSpan(0.76f), hintStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                setSpan(ForegroundColorSpan(Palette.DIM), hintStart, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            textSize = 17f
-            isChecked = prefs.getBoolean(key, def)
-            isClickable = true
-            setOnCheckedChangeListener { _, checked ->
-                if (persist) prefs.edit { putBoolean(key, checked) }
-                onChange?.invoke(checked)
-            }
-            setPadding(dp(4), dp(2), dp(4), dp(2))
-        }
-        content().addView(box)
-        return box
+    ): SwitchCompat = switchRow(getString(titleRes), hintRes, prefs.getBoolean(key, def)) { on ->
+        if (persist) prefs.edit { putBoolean(key, on) }
+        onChange?.invoke(on)
+    }
+
+    /** 20.12.2026 (просьба Сержа): одна галочка вместо нескольких настроек на один
+     *  вопрос. Состояние — «хотя бы одна из прежних включена», переключение пишет
+     *  ВСЕ ключи разом. Так прежний набор человека не теряется при первом же
+     *  входе в раздел, а чтение продолжает спрашивать свои ключи на месте, без
+     *  второй правки. Никаких чужих строк при этом не перерисовывается — галочка
+     *  говорит только «включено» или «выключено». */
+    private fun addCheckMulti(
+        titleRes: Int,
+        keys: List<String>,
+        def: Boolean,
+        hintRes: Int = 0,
+    ): SwitchCompat = switchRow(getString(titleRes), hintRes, keys.any { prefs.getBoolean(it, def) }) { on ->
+        prefs.edit { keys.forEach { putBoolean(it, on) } }
+        Diag.log(act, "ui", "«${getString(titleRes)}»: ${if (on) "включено" else "выключено"}, ключей ${keys.size}")
     }
 
     /** В журнал — и что выбрано, и что вышло на самом деле: если чтение сейчас не
@@ -2599,7 +2642,7 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         scanFoldersRow?.text = valueLine(
             getString(R.string.scan_folders_title),
             if (extraN == 0) getString(R.string.scan_folders_none)
-            else act.resources.getQuantityString(R.plurals.scan_folders_count, extraN, extraN)
+            else act.qtyPlural(R.plurals.scan_folders_count, extraN)
                 + if (!AllFiles.granted(act)) " " + getString(R.string.scan_folders_off) else ""
         )
 
@@ -2644,11 +2687,15 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         startRewindRow?.text = valueLine(getString(R.string.start_rewind_title), startRewindLabel())
         // 30.09.2026: строка-выбор раздела «Чтение». Галочки «останавливать
         // чтение» и «долистал сам» состояние держат сами — им резюме не нужно.
-        jumpPlayRow?.text = valueLine(getString(R.string.jump_play_title), jumpPlayLabel())
+        // 20.12.2026: строка «Читать сразу, когда выбрал место» стала галочкой —
+        // резюме ей не нужно, состояние говорит сам переключатель.
         // 29.10.2026: строка «Пауза между предложениями» живёт в наборе «Голос».
         // 30.09.2026: «Уровень этого звука: <значение>».
         silentLevelRow?.text = valueLine(getString(R.string.silent_level_title), silentLevelLabel())
-        readerBarsRow?.text = valueLine(getString(R.string.reader_bars_title), readerBarsLabel())
+        readerBarsRow?.text = valueLine(
+            getString(R.string.reader_bars_title),
+            getString(R.string.reader_bars_now, readerBarsLabel()),
+        )
         // 15.10.2026: «Разбор книги» — подсказка строки называет выбранный режим,
         // поэтому переписываем её вместе с остальными строками-резюме: после
         // выбора в диалоге человек слышит новый режим на той же строке.
@@ -2659,8 +2706,11 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
 
         val hiddenTabs = LibraryActivity.tabsHidden(prefs)
         for ((mode, b) in tabRowButtons) {
+            // 20.12.2026 (просьба Сержа): раньше строка звучала «ЧИТАЮ / ПОКАЗАНА» —
+            // состояние словом без существительного, непонятно, что именно показано.
+            // Теперь названо, о чём речь: «Вкладка „Читаю“ / видна».
             b.text = valueLine(
-                getString(LibraryActivity.tabLabelRes(mode)),
+                getString(R.string.lib_tab_row, getString(LibraryActivity.tabLabelRes(mode))),
                 getString(if (mode in hiddenTabs) R.string.lib_tabs_hidden else R.string.lib_tabs_visible)
             )
         }
@@ -2938,22 +2988,8 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         else -> null
     }
 
-    private fun cycleReaderBars() {
-        val next = readerBarsValues[
-            (readerBarsValues.indexOf(readerBarsMode()) + 1) % readerBarsValues.size
-        ]
-        prefs.edit { putInt(MainActivity.KEY_READER_BARS, next) }
-        // Применяем сразу: выбрали на ходу — панель уходит или возвращается, не
-        // дожидаясь следующего старта чтения.
-        ReaderBars.sync()
-        Diag.log(act, "ui", "системные кнопки: ${readerBarsLabel()}")
-        val row = readerBarsRow ?: return
-        val text: CharSequence = valueLine(getString(R.string.reader_bars_title), readerBarsLabel())
-        row.text = text
-        row.showStatus(
-            listOfNotNull(text, readerBarsHint()).joinToString(". ")
-        )
-    }
+    // 20.12.2026 (просьба Сержа): кнопка-цикл cycleReaderBars убрана — три способа
+    // теперь выбираются в подразделе openBarsSub, где текущий помечен радиодоткой.
 
     // 30.09.2026: отдельного окна «На сколько отмотать после звонка» больше нет —
     // откат выбирается в общем списке строки «После звонка» (pickAfterCallMode).
@@ -3462,7 +3498,7 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
     }
 
     /** Склонённое число книг: «23 книги», «21 книга». */
-    private fun qty(resId: Int, n: Int): String = act.resources.getQuantityString(resId, n, n)
+    private fun qty(resId: Int, n: Int): String = act.qtyPlural(resId, n)
 
     /** Размер для диалога. Слова те же, что у строки кэша ([sizeText]): «480 МБ» —
      *  одно написание мегабайт на весь экран. Ноль здесь значит «размер узнать
