@@ -32,6 +32,10 @@
     <string name="whats_new_title">Что нового</string>
     <string name="whats_new_ok">Понятно</string>
     <string name="whats_new_group">Группа в Telegram</string>
+    <!-- 24.12.2026, просьба Сержа («сделай, чтобы не было простыни»): окно больше не
+         сваливает все пропущенные выпуски в один текст. Кнопка ведёт к предыдущему
+         выпуску, и так по цепочке. -->
+    <string name="whats_new_older">Что было раньше</string>
 
     <!-- 0.4.42 (versionCode 102) -->
     <string name="whats_new_102_1">Чтение стало ровнее — звук готовится заранее, и фразы идут одна за другой без запинок.</string>

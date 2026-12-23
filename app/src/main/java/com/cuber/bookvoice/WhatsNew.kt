@@ -335,9 +335,34 @@ object WhatsNew {
      *  (пробы), и не выходит повторно на том же. */
     private fun sig(c: Context, code: Int): String = "$code:${NOTES[code]?.size ?: 0}"
 
-    /** Пункты всех выпусков новее [seen] и не новее [cur]. */
-    private fun notesBetween(seen: Int, cur: Int): List<Int> =
-        NOTES.filterKeys { it > seen && it <= cur }.values.flatten()
+    /** Выпуски новее [seen] и не новее [cur], от свежего к старому — каждый своими
+     *  пунктами, НЕ слитые в один список.
+     *
+     *  24.12.2026, просьба Сержа («сделай, чтобы не была такая длинная простыня»):
+     *  окно собирало пункты ВСЕХ пропущенных выпусков. Тот, кто обновился с 0.9.2
+     *  через пять выпусков, получал один узел на 28 пунктов — диктор читает это
+     *  десять минут, а человек к тому времени уже не помнит, начало чего слушает.
+     *  Теперь показ идёт по одному выпуску за окно, а дальше — по кнопке. */
+    private fun groupsBetween(seen: Int, cur: Int): List<List<Int>> =
+        NOTES.filterKeys { it > seen && it <= cur }
+            .toList()
+            .sortedByDescending { it.first }
+            .map { it.second }
+            .filter { it.isNotEmpty() }
+
+    /** Выдача результата ровно один раз на всю цепочку окон. Нужно потому, что
+     *  полка по этому вызову открывает последнюю книгу: дважды открыть нельзя, а
+     *  окно между выпусками закрывается и тут же открывается следующее. */
+    private class Gate {
+        var closed: ((Boolean) -> Unit)? = null
+        private var fired = false
+
+        fun finish(proceed: Boolean) {
+            if (fired) return
+            fired = true
+            closed?.invoke(proceed)
+        }
+    }
 
     /**
      * Показать окошко на полке при запуске. Возвращает true, если окошко развернулось:
@@ -370,13 +395,16 @@ object WhatsNew {
             Diag.log(act, "whatsnew", "книга уже открыта — окошко не показываю и не помечаю")
             return false
         }
-        // Обычное обновление — все выпуски после виденного. Тот же код версии, но
+        // Обычное обновление — выпуски после виденного, но в окно идёт только
+        // САМЫЙ СВЕЖИЙ, а прошлые добираются по кнопке «Что было раньше»
+        // (24.12.2026, просьба Сержа — против простыни). Тот же код версии, но
         // ДРУГОЙ набор пунктов (проба с новыми строками) — показываем набор текущего
         // выпуска целиком: человек должен прочитать, что произошло.
-        val fresh = notesBetween(seen, cur)
-        val texts = (if (fresh.isNotEmpty()) fresh else (NOTES[cur] ?: emptyList()))
-            .map { act.getString(it) }
-        if (texts.isEmpty()) {
+        var groups = groupsBetween(seen, cur)
+        if (groups.isEmpty()) {
+            NOTES[cur]?.takeIf { it.isNotEmpty() }?.let { groups = listOf(it) }
+        }
+        if (groups.isEmpty()) {
             // Выпуск без новостей — отмечаем, чтобы не проверять его каждый запуск.
             prefs(act).edit { putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig) }
             Diag.log(act, "whatsnew", "новостей на $cur нет — просто отметил")
@@ -386,21 +414,54 @@ object WhatsNew {
         // Помечаем ДО показа: окошко одноразовое, а показанное дважды хуже
         // пропущенного (человек не поймёт, почему оно вернулось).
         prefs(act).edit { putInt(KEY_SEEN, cur).putString(KEY_SEEN_SIG, sig) }
-        Diag.log(act, "whatsnew", "показываю «Что нового» ($seen → $cur, подпись $sig), пунктов ${texts.size}")
-        show(act, texts, onClosed)
+        Diag.log(
+            act, "whatsnew",
+            "показываю «Что нового» ($seen → $cur, подпись $sig): выпусков ${groups.size}, " +
+                "пунктов всего ${groups.sumOf { it.size }}, в первом окне ${groups.first().size}"
+        )
+        showGroups(act, groups, 0, Gate().apply { closed = onClosed })
         return true
     }
 
-    /** Переслушать новости текущей версии — вход из «О программе» (msg4133). */
+    /** Переслушать новости текущей версии — вход из «О программе» (msg4133).
+     *  Только текущего выпуска: история к этому входу отношения не имеет. */
     fun showForAbout(act: Activity) {
-        val res = NOTES[currentCode(act)] ?: return
-        show(act, res.map { act.getString(it) }, null)
+        val res = NOTES[currentCode(act)]?.takeIf { it.isNotEmpty() } ?: return
+        showGroups(act, listOf(res), 0, Gate())
     }
 
-    private fun show(act: Activity, notes: List<String>, onClosed: ((Boolean) -> Unit)?) {
+    /** Одно окно = один выпуск. Кнопка «Что было раньше» ведёт к предыдущему
+     *  выпуску и так до самого старого: вместо двадцати восьми пунктов одной
+     *  строкой человек слушает короткое окно и сам решает, копать ли дальше.
+     *  Результат цепочки отдаётся через [Gate] ровно один раз — иначе полка
+     *  открыла бы последнюю книгу несколько раз. */
+    private fun showGroups(act: Activity, groups: List<List<Int>>, index: Int, gate: Gate) {
+        if (index >= groups.size) return
+        if (act.isFinishing || act.isDestroyed) {
+            // Показывать некому: сообщаем, что человек ушёл, чтобы полка не ждала.
+            gate.finish(false)
+            return
+        }
+        show(
+            act,
+            groups[index].map { act.getString(it) },
+            if (index + 1 < groups.size) act.getString(R.string.whats_new_older) else null,
+            onOlder = { showGroups(act, groups, index + 1, gate) },
+            onDismiss = { gate.finish(it) },
+        )
+    }
+
+    private fun show(
+        act: Activity,
+        notes: List<String>,
+        olderLabel: String?,
+        onOlder: () -> Unit,
+        onDismiss: (proceed: Boolean) -> Unit,
+    ) {
         if (act.isFinishing || act.isDestroyed) return
         var wentToGroup = false
-        val dlg = MaterialAlertDialogBuilder(act)
+        var wantedOlder = false
+        val builder = MaterialAlertDialogBuilder(act)
             .setTitle(act.getString(R.string.whats_new_title))
             // Пункты разделяем пустой строкой: скринридер делает паузу, глаз
             // видит отдельные строки. Одна простыня читается и звучит хуже.
@@ -410,10 +471,18 @@ object WhatsNew {
                 wentToGroup = true
                 AuthorContact.open(act)
             }
-            .create()
+        if (olderLabel != null) {
+            builder.setNegativeButton(olderLabel) { _, _ ->
+                // Флаг ставим ДО закрытия окна: это не выход человека, а переход
+                // к следующему выпуску, отдавать результат ещё рано.
+                wantedOlder = true
+                onOlder()
+            }
+        }
+        val dlg = builder.create()
         // Закрытие — любое: кнопкой, «назад» или уходом в Telegram. Запуск
         // продолжается только если человек остался в приложении.
-        dlg.setOnDismissListener { onClosed?.invoke(!wentToGroup) }
+        dlg.setOnDismissListener { if (!wantedOlder) onDismiss(!wentToGroup) }
         dlg.show()
     }
 }
