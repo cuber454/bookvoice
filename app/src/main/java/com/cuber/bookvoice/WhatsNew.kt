@@ -289,6 +289,16 @@ object WhatsNew {
             R.string.whats_new_266_4,
             R.string.whats_new_266_5,
         ),
+        // 0.9.9 (24.12.2026): настройки, которые Серж слышал, но не просил трогать,
+        // пока сам не решил. Мёртвые строки «Язык» и «Голос» (пустой снимок голосов
+        // вместо ожидания), «выбрано», вшитое в пункт списка, значки в читаемых
+        // названиях и окно «Папки для сканирования» без кнопки «Закрыть».
+        267 to listOf(
+            R.string.whats_new_267_1,
+            R.string.whats_new_267_2,
+            R.string.whats_new_267_3,
+            R.string.whats_new_267_4,
+        ),
     )
 
     private fun prefs(c: Context): SharedPreferences =

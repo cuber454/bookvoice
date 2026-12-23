@@ -302,6 +302,11 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
             .setItems(labels.toTypedArray()) { _, which ->
                 if (which == 0) addScanFolder() else confirmRemoveScanFolder(folders[which - 1])
             }
+            // 24.12.2026, пункт 20 отчёта по настройкам: у этого окна кнопки
+            // «Закрыть» не было вовсе, и выйти из него можно было только «Назад» —
+            // в списке из одного пункта («Добавить папку…») человек не слышал, чем
+            // ещё оно закрывается. Тот же способ, что у остальных списков настроек.
+            .setNegativeButton(R.string.toc_close, null)
             .show()
     }
 
@@ -3199,23 +3204,35 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
     }
 
     /** Выбор места синхронизации: Google, Яндекс или папка. Одного, не всех сразу:
-     *  два облака разом — это две разные правды о месте чтения на одном телефоне. */
+     *  два облака разом — это две разные правды о месте чтения на одном телефоне.
+     *
+     *  24.12.2026, пункт 19 отчёта по настройкам (20.12.2026): раньше список собирался
+     *  через `setItems`, а состояние ВШИВАЛОСЬ В ТЕКСТ пункта словом «выбрано». Ресурс
+     *  `sync_place_mark` был записан как « — выбрано» с пробелом на начале, но Android
+     *  снимает пробелы по краям значения строки — и к названию приклеивалось
+     *  «облаке— выбрано»: диктор читал это одним словом, и непонятно было, где кончается
+     *  имя пункта и начинается состояние.
+     *  Теперь это `setSingleChoiceItems`: отметку на выбранном ставит система, и
+     *  слово «выбрано» произносит сам диктор — тем же способом, что и радиостроки
+     *  «Системных кнопок» (решение Сержа 20.12.2026 про `RadioButton`). */
     private fun syncPlaceAction() {
         val now = SyncStore.kind(act)
-        val mark = getString(R.string.sync_place_mark)
-        val items = arrayOf(
-            getString(R.string.google_title) + if (now == SyncStore.CLOUD_GOOGLE) mark else "",
-            getString(R.string.yandex_title) + if (now == SyncStore.CLOUD_YANDEX) mark else "",
-            getString(R.string.sync_place_folder) + if (now == SyncStore.CLOUD_FOLDER) mark else "",
+        val values = arrayOf(
+            SyncStore.CLOUD_GOOGLE,
+            SyncStore.CLOUD_YANDEX,
+            SyncStore.CLOUD_FOLDER,
         )
+        val labels = arrayOf(
+            getString(R.string.google_title),
+            getString(R.string.yandex_title),
+            getString(R.string.sync_place_folder),
+        )
+        val idx = values.indexOf(now).coerceAtLeast(0)
         MaterialAlertDialogBuilder(act)
             .setTitle(R.string.sync_place_title)
-            .setItems(items) { _, which ->
-                val kind = when (which) {
-                    0 -> SyncStore.CLOUD_GOOGLE
-                    1 -> SyncStore.CLOUD_YANDEX
-                    else -> SyncStore.CLOUD_FOLDER
-                }
+            .setSingleChoiceItems(labels, idx) { d, which ->
+                d.dismiss()
+                val kind = values[which]
                 SyncStore.setChosen(act, kind)
                 Diag.log(act, "sync", "место синхронизации выбрано: $kind")
                 refreshRows()

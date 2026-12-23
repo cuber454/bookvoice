@@ -25,6 +25,10 @@ private const val VOICES_FRESH_MS = 5000L
  *  что список читается (см. [VoicePicker.askVoices]). */
 private const val VOICES_SLOW_MS = 700L
 
+/** Сколько раз переспросить движок о списке голосов, прежде чем открыть список
+ *  по тому, что есть (см. [VoicePicker.waitVoices]). */
+private const val VOICE_WAIT_TRIES = 4
+
 /** Набор «Голос чтения» — ОДИН код на читалку и Настройки (msg5610/msg5614/
  *  msg5618). Сергей упёрся в то, что в читалке строки движка/языка/голоса
  *  объявлялись «кнопкой», а в Настройках — обычными строками, а «Прослушать»
@@ -804,120 +808,176 @@ class VoicePicker(
 
     private fun pickLangList() {
         host.withPlayer(R.string.voice_pick_lang) { p, temp ->
-            val voices = p.voices
-            if (voices.isEmpty()) {
-                host.toast(ctx.getString(R.string.no_voices))
-                if (temp) p.shutdown()
-                return@withPlayer
-            }
-            val langs = VoicePick.langs(voices, pickLang)
-            val labels = langs.map { VoicePick.langTitle(ctx, it.code, it.voices.size) }.toTypedArray()
-            val idx = langs.indexOfFirst { it.code == pickLang }.coerceAtLeast(0)
-            val dlg = MaterialAlertDialogBuilder(ctx)
-                .setTitle(R.string.voice_pick_lang)
-                .setSingleChoiceItems(labels, idx) { d, which ->
-                    d.dismiss()
-                    val code = langs[which].code
-                    pickLang = code
-                    // Язык выбран РУКАМИ: пока человек не сменит голос, строка
-                    // «Язык» держит именно этот язык (см. refresh).
-                    langPickedByUser = true
-                    host.langApplied(code)
-                    // 29.10.2026, жалоба Сержа: «выбрал русский язык, а голос
-                    // остался белорусский». Язык был ТОЛЬКО фильтром списка: голос
-                    // не менялся, звук оставался прежним, и строка «Голос» врала о
-                    // том, что слышно. Теперь язык — это и есть переключение:
-                    // ставим голос ВЫБРАННОГО языка (тот, что запомнен за
-                    // движком, если он этого языка, иначе первый).
-                    val pool = langs[which].voices
-                    val remembered = MainActivity.voiceForEngine(prefs, p.enginePackage)
-                    val pick = pool.firstOrNull { it.name == remembered } ?: pool.firstOrNull()
-                    if (pick != null) {
-                        p.selectVoice(pick.name)
-                        if (target == Target.MAIN) {
-                            MainActivity.rememberVoiceForEngine(prefs, p.enginePackage, pick.name)
-                        }
-                        host.voiceApplied(pick, code)
-                        // 29.11.2026: тот же образец после автоподбора по языку.
-                        if (target == Target.MAIN) playSample(pick.name)
-                    }
-                    refresh()
-                    host.redraw()
-                }
-                .setNegativeButton(R.string.toc_close, null)
-                .create()
-            dlg.show()
-            if (temp) dlg.setOnDismissListener { p.shutdown() }
+            waitVoices(p) { openLangList(p, temp) }
         }
+    }
+
+    /** Дождаться СПИСКА ГОЛОСОВ от движка, прежде чем решать, что показывать.
+     *
+     *  24.12.2026, пункт 21 отчёта по настройкам (20.12.2026): «строки
+     *  „Язык: не выбран“ и „Голос: читает сам движок“ на нажатие список НЕ
+     *  открывают, только всплывающая подсказка на секунду». Для незрячего это
+     *  «нажал — ничего не произошло».
+     *
+     *  ПРИЧИНА: [SpeechPlayer.voices] — это СНИМОК, а не запрос (его заполняет
+     *  [SpeechPlayer.refreshVoices] в стороне от главного потока). В Настройках
+     *  без книги живого плеера нет: движок там поднимается прямо внутри
+     *  `SettingsActivity.withVoiceEngine`, и ответ движка о голосах ещё не приехал
+     *  к тому моменту, как диалог решает, что показывать. Пустой снимок читался как
+     *  «голосов нет» — и человек получал тост вместо списка. Строки «Язык» и
+     *  «Голос» при этом тоже врали: без плеера они показывают язык из настроек и
+     *  «читает сам движок».
+     *
+     *  КАК ТЕПЕРЬ: снимок пуст — переспрашиваем движок ([askVoices], он же
+     *  говорит «читаю список голосов…», если тот думает долго) и открываем список
+     *  по факту. Тост остаётся только там, где он честен: движок и правда не отдал
+     *  ни одного голоса. */
+    private fun waitVoices(p: SpeechPlayer, attempt: Int = 0, then: () -> Unit) {
+        if (p.voices.isNotEmpty() || attempt >= VOICE_WAIT_TRIES) {
+            if (p.voices.isEmpty()) {
+                Diag.log(
+                    ctx, "tts",
+                    "движок не отдал ни одного голоса за $attempt переспросов — говорю как есть"
+                )
+            }
+            then()
+            return
+        }
+        askVoices(p, announce = attempt == 0) {
+            if (p.voices.isNotEmpty()) then()
+            else main.postDelayed({ waitVoices(p, attempt + 1, then) }, 250)
+        }
+    }
+
+    /** Список языков этого движка. Зовётся только после [waitVoices]. */
+    private fun openLangList(p: SpeechPlayer, temp: Boolean) {
+        val voices = p.voices
+        if (voices.isEmpty()) {
+            host.toast(ctx.getString(R.string.no_voices))
+            if (temp) p.shutdown()
+            return
+        }
+        val langs = VoicePick.langs(voices, pickLang)
+        val labels = langs.map { VoicePick.langTitle(ctx, it.code, it.voices.size) }.toTypedArray()
+        val idx = langs.indexOfFirst { it.code == pickLang }.coerceAtLeast(0)
+        val dlg = MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.voice_pick_lang)
+            .setSingleChoiceItems(labels, idx) { d, which ->
+                d.dismiss()
+                val code = langs[which].code
+                pickLang = code
+                // Язык выбран РУКАМИ: пока человек не сменит голос, строка
+                // «Язык» держит именно этот язык (см. refresh).
+                langPickedByUser = true
+                host.langApplied(code)
+                // 29.10.2026, жалоба Сержа: «выбрал русский язык, а голос
+                // остался белорусский». Язык был ТОЛЬКО фильтром списка: голос
+                // не менялся, звук оставался прежним, и строка «Голос» врала о
+                // том, что слышно. Теперь язык — это и есть переключение:
+                // ставим голос ВЫБРАННОГО языка (тот, что запомнен за
+                // движком, если он этого языка, иначе первый).
+                val pool = langs[which].voices
+                val remembered = MainActivity.voiceForEngine(prefs, p.enginePackage)
+                val pick = pool.firstOrNull { it.name == remembered } ?: pool.firstOrNull()
+                if (pick != null) {
+                    p.selectVoice(pick.name)
+                    if (target == Target.MAIN) {
+                        MainActivity.rememberVoiceForEngine(prefs, p.enginePackage, pick.name)
+                    }
+                    host.voiceApplied(pick, code)
+                    // 29.11.2026: тот же образец после автоподбора по языку.
+                    if (target == Target.MAIN) playSample(pick.name)
+                }
+                refresh()
+                host.redraw()
+            }
+            .setNegativeButton(R.string.toc_close, null)
+            .create()
+        dlg.show()
+        if (temp) dlg.setOnDismissListener { p.shutdown() }
     }
 
     private fun pickVoice() {
         host.withPlayer(R.string.voice_pick_voice) { p, temp ->
-            val voices = p.voices
-            if (voices.isEmpty()) {
-                host.toast(ctx.getString(R.string.no_voices))
-                if (temp) p.shutdown()
-                return@withPlayer
-            }
-            // Список — только выбранного языка: чужие языки не подмешиваются.
-            // Язык сверяем с голосами ЭТОГО плеера: в Настройках без книги он
-            // поднимается только сейчас, и записанный язык мог движку не достаться.
-            pickLang = VoicePick.pickLangFor(voices, pickLang, host.currentVoice())
-            val list = VoicePick.voicesOf(voices, pickLang)
-            if (list.isEmpty()) {
-                host.toast(ctx.getString(R.string.no_voices))
-                if (temp) p.shutdown()
-                return@withPlayer
-            }
-            val labels = list.map { VoicePick.voiceLabel(it) }.toTypedArray()
-            val idx = list.indexOfFirst { it.name == host.currentVoice() }
-            val dlg = MaterialAlertDialogBuilder(ctx)
-                .setTitle(R.string.voice_pick_voice)
-                .setSingleChoiceItems(labels, idx) { _, which ->
-                    // Список остаётся открытым: голос подбирается на слух, и
-                    // закрывать окно после каждого касания — значит заново
-                    // открывать строку «Голос» и листать до того же места.
-                    // Закрывает список сам читатель, кнопкой «Закрыть».
-                    val v = list[which]
-                    // 29.10.2026, жалоба Сержа по скриншоту: «выбираю белорусский
-                    // голос, а в строке „Язык“ остаётся русский». Причина: язык
-                    // строки — это фильтр списка, и он не менялся при выборе
-                    // голоса, да ещё и уходил в настройки как язык выбранного
-                    // голоса. Теперь язык СЛЕДУЕТ за голосом: выбрал белорусский
-                    // голос — открытым языком и записанным языком становится
-                    // белорусский.
-                    val voiceLang = VoicePick.codeOf(v)
-                    pickLang = voiceLang
-                    // Голос важнее ручного выбора языка: язык теперь следует за ним.
-                    langPickedByUser = false
-                    p.selectVoice(v.name)
-                    // msg5726: голос помним за движком, которому он выбран, —
-                    // вернёшься на этот движок, и голос вернётся сам. Репликам
-                    // эта память не нужна: у них своя запись голоса.
-                    if (target == Target.MAIN) {
-                        MainActivity.rememberVoiceForEngine(prefs, p.enginePackage, v.name)
-                    }
-                    host.voiceApplied(v, voiceLang)
-                    refresh()
-                    host.redraw()
-                    // 29.11.2026 (просьба Сержа): «когда выбираю голос, он читает
-                    // текущее предложение, пускай читает образец». Поэтому образец
-                    // звучит ВСЕГДА, а не только в Настройках, где книги нет:
-                    // перечитки текущей фразы книги больше нет (см.
-                    // MainActivity.voiceApplied). Книга при этом ставится на паузу
-                    // внутри [playSample], чтобы два голоса не звучали разом.
-                    if (target == Target.MAIN) playSample(v.name)
+            waitVoices(p) { openVoiceList(p, temp) }
+        }
+    }
+
+    /** Список голосов выбранного языка. Зовётся только после [waitVoices].
+     *
+     *  Если голосов этого языка у движка нет, а другие есть, открываем СПИСОК
+     *  ЯЗЫКОВ, а не тост (24.12.2026, пункт 21 отчёта): выбор языка сам подбирает
+     *  голос, поэтому человек одним касанием уходит туда, где голоса есть, вместо
+     *  «нажал „Голос“ — и ничего не произошло». */
+    private fun openVoiceList(p: SpeechPlayer, temp: Boolean) {
+        val voices = p.voices
+        if (voices.isEmpty()) {
+            host.toast(ctx.getString(R.string.no_voices))
+            if (temp) p.shutdown()
+            return
+        }
+        // Список — только выбранного языка: чужие языки не подмешиваются.
+        // Язык сверяем с голосами ЭТОГО плеера: в Настройках без книги он
+        // поднимается только сейчас, и записанный язык мог движку не достаться.
+        pickLang = VoicePick.pickLangFor(voices, pickLang, host.currentVoice())
+        val list = VoicePick.voicesOf(voices, pickLang)
+        if (list.isEmpty()) {
+            Diag.log(
+                ctx, "tts",
+                "язык ${pickLang ?: "не выбран"} — голосов нет, а у движка их ${voices.size}: " +
+                    "открываю список языков"
+            )
+            openLangList(p, temp)
+            return
+        }
+        val labels = list.map { VoicePick.voiceLabel(it) }.toTypedArray()
+        val idx = list.indexOfFirst { it.name == host.currentVoice() }
+        val dlg = MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.voice_pick_voice)
+            .setSingleChoiceItems(labels, idx) { _, which ->
+                // Список остаётся открытым: голос подбирается на слух, и
+                // закрывать окно после каждого касания — значит заново
+                // открывать строку «Голос» и листать до того же места.
+                // Закрывает список сам читатель, кнопкой «Закрыть».
+                val v = list[which]
+                // 29.10.2026, жалоба Сержа по скриншоту: «выбираю белорусский
+                // голос, а в строке „Язык“ остаётся русский». Причина: язык
+                // строки — это фильтр списка, и он не менялся при выборе
+                // голоса, да ещё и уходил в настройки как язык выбранного
+                // голоса. Теперь язык СЛЕДУЕТ за голосом: выбрал белорусский
+                // голос — открытым языком и записанным языком становится
+                // белорусский.
+                val voiceLang = VoicePick.codeOf(v)
+                pickLang = voiceLang
+                // Голос важнее ручного выбора языка: язык теперь следует за ним.
+                langPickedByUser = false
+                p.selectVoice(v.name)
+                // msg5726: голос помним за движком, которому он выбран, —
+                // вернёшься на этот движок, и голос вернётся сам. Репликам
+                // эта память не нужна: у них своя запись голоса.
+                if (target == Target.MAIN) {
+                    MainActivity.rememberVoiceForEngine(prefs, p.enginePackage, v.name)
                 }
-                .setNegativeButton(R.string.toc_close, null)
-                .create()
-            dlg.show()
-            // 29.10.2026, просьба Сержа: закрыли список голосов — образец
-            // обрывается. Прежде он договаривал и звучал уже в книге, куда человек
-            // уходил из этого окна.
-            dlg.setOnDismissListener {
-                stopSample()
-                if (temp) p.shutdown()
+                host.voiceApplied(v, voiceLang)
+                refresh()
+                host.redraw()
+                // 29.11.2026 (просьба Сержа): «когда выбираю голос, он читает
+                // текущее предложение, пускай читает образец». Поэтому образец
+                // звучит ВСЕГДА, а не только в Настройках, где книги нет:
+                // перечитки текущей фразы книги больше нет (см.
+                // MainActivity.voiceApplied). Книга при этом ставится на паузу
+                // внутри [playSample], чтобы два голоса не звучали разом.
+                if (target == Target.MAIN) playSample(v.name)
             }
+            .setNegativeButton(R.string.toc_close, null)
+            .create()
+        dlg.show()
+        // 29.10.2026, просьба Сержа: закрыли список голосов — образец
+        // обрывается. Прежде он договаривал и звучал уже в книге, куда человек
+        // уходил из этого окна.
+        dlg.setOnDismissListener {
+            stopSample()
+            if (temp) p.shutdown()
         }
     }
 
