@@ -489,17 +489,45 @@ object WebDav {
      * Адрес оказался корнем сайта, а не папкой WebDAV (главная страница отвечает
      * 405 на PROPFIND). Самый частый случай такого в жизни — NextCloud: у него
      * ШАРЫ висит на /remote.php/dav/files/<логин>/, а человек вписывает просто
-     * адрес сервера. Спрашиваем у сервера его же визитку status.php: если это
-     * действительно NextCloud, отдаём точный адрес целиком — человеку остаётся
-     * заменить его в окне (сам молча переписать адрес нельзя: логин для входа в
-     * NextCloud не всегда тот же, что имя папки, и угадать путь — значит потом
-     * писать не туда).
+     * адрес сервера. [davSuggest] узнаёт сервер по его же визитке status.php и
+     * возвращает точный адрес; интерфейс показывает его словами и может подставить
+     * одним нажатием. Сам молча переписать адрес нельзя: логин входа и имя папки
+     * вещей не заменяют, и угаданный путь значит потом писать не туда — решает
+     * человек.
      */
-    private fun nextcloudHint(c: Context): String? {
+    private fun nextcloudHint(c: Context): String? =
+        davSuggest(c)?.let { c.getString(R.string.webdav_nextcloud, it) }
+
+    /** Кэш догадки: статуску тянем один раз на адрес, а не на каждый показ окна. */
+    @Volatile
+    private var suggestedFor: String? = null
+
+    @Volatile
+    private var suggestedUrl: String? = null
+
+    /** Кнопка «Подставить адрес»: вписывает догадку сам, имя входа и пароль не
+     *  трогает. После этого check() с новым адресом отвечает уже по делу. */
+    fun applySuggestion(c: Context): Boolean {
+        val fix = davSuggest(c) ?: return false
+        save(c, fix, user(c).orEmpty(), null)
+        Diag.log(c, "webdav", "адрес подправлен подсказкой, вход и пароль не тронуты")
+        return true
+    }
+
+    /** Точный DAV-адрес, если сервер на вписанном адресе — NextCloud, иначе null.
+     *  Результат запоминается до смены адреса: диалог отказа и повторная проверка
+     *  зовут это подряд, дёргать сервер второй раз незачем. */
+    fun davSuggest(c: Context): String? {
         val base = url(c) ?: return null
+        if (suggestedFor == base) return suggestedUrl
         val root = runCatching {
             base.toHttpUrlOrNull()?.newBuilder()?.encodedPath("/")?.query(null)?.fragment(null)?.build()
-        }.getOrNull() ?: return null
+        }.getOrNull()
+        if (root == null) {
+            suggestedFor = base
+            suggestedUrl = null
+            return null
+        }
         val isNextcloud = runCatching {
             val req = Request.Builder()
                 .url(root.newBuilder().addPathSegment("status.php").build())
@@ -510,14 +538,15 @@ object WebDav {
                 JSONObject(r.body?.string().orEmpty()).optString("productname") == "Nextcloud"
             }
         }.getOrDefault(false)
-        if (!isNextcloud) return null
         val name = user(c)?.takeIf { it.isNotBlank() } ?: "<логин>"
-        val dav = runCatching {
+        val dav = if (isNextcloud) runCatching {
             root.newBuilder().addPathSegment("remote.php").addPathSegment("dav")
                 .addPathSegment("files").addPathSegment(name).build().toString()
-        }.getOrNull() ?: return null
-        Diag.log(c, "webdav", "корень сайта — это Nextcloud; вебдав ждёт адрес $dav")
-        return c.getString(R.string.webdav_nextcloud, dav)
+        }.getOrNull() else null
+        suggestedFor = base
+        suggestedUrl = dav
+        if (dav != null) Diag.log(c, "webdav", "корень сайта — это Nextcloud; вебдав ждёт адрес $dav")
+        return dav
     }
 
     // ---------------- То, чего ждёт интерфейс Cloud из SyncStore ----------------

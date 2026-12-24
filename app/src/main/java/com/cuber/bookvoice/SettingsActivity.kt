@@ -3615,13 +3615,32 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
             // чужом сервере, где всё держится на присланном diag.log. Пароля тут
             // нет — WebDav.check возвращает только причину словами.
             Diag.log(ctx, "webdav", "проверка доступа: " + (err ?: "сервер отвечает, писать можно"))
+            // Догадка (если она есть) обязана быть готова ДО показа окна: кнопка
+            // «Подставить адрес» работает по ней, а лезть к серверу ещё раз при
+            // нажатии — значит тянуть паузу там, где ответ уже известен.
+            val fix = if (err != null) WebDav.davSuggest(ctx) else null
             runOnUiThread {
                 if (err == null) {
                     toast(getString(R.string.webdav_check_ok))
+                } else if (fix != null) {
+                    // Отказ с готовой правкой — окном с кнопкой, а не тостом
+                    // (правило msg1942): адрес длинный, человек его переслушивает,
+                    // а не переписывает руками.
+                    MaterialAlertDialogBuilder(act)
+                        .setMessage(getString(R.string.webdav_check_fail, err))
+                        .setPositiveButton(R.string.webdav_fix_apply) { _, _ ->
+                            if (WebDav.applySuggestion(ctx)) {
+                                refreshRows()
+                                checkWebDav()
+                            } else {
+                                // Кэш догадки мог протухнуть за время разговора —
+                                // тихо повторять проверку без адреса незачем.
+                                toast(getString(R.string.webdav_fix_failed))
+                            }
+                        }
+                        .setNegativeButton(R.string.toc_close, null)
+                        .show()
                 } else {
-                    // Исход — окном, а не тостом (правило msg1942): в отказе теперь
-                    // может лежать целый адрес для вставки, тост с ним уходит раньше,
-                    // чем диктор дочитает. В окне можно переслушать и снять текст.
                     MaterialAlertDialogBuilder(act)
                         .setMessage(getString(R.string.webdav_check_fail, err))
                         .setPositiveButton(R.string.toc_close, null)
