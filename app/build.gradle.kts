@@ -1498,6 +1498,10 @@ dependencies {
     // виртуальные узлы для диктора. Тянется и транзитивно (recyclerview →
     // customview), но зависимость эта явная — держим её в списке.
     implementation("androidx.customview:customview:1.2.0")
+    // Проверка владельца телефона перед показом сохранённого пароля сервера
+    // (0.9.10). Берём текущую стабильную ветку, чтобы не плодить подсказку линта про
+    // устаревший вариант зависимости; проверено на эмуляторе с Android 16.
+    implementation("androidx.biometric:biometric:1.4.0")
     // PDF: извлечение текстового слоя + дерево закладок (для PDF-инструкций).
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     // Media3 ExoPlayer: файлы фраз играет только он (см. FilePlayback). Прежний

@@ -133,6 +133,11 @@ object WebDav {
      *  «оставить прежний», а не «стирать». */
     fun hasPass(c: Context): Boolean = !raw(c, KEY_PASS).isNullOrBlank()
 
+    /** Сам сохранённый пароль. Зовётся ОДИН раз — кнопкой «Показать сохранённый
+     *  пароль», после подтверждения владельца телефона. Наружу (в журнал, в строку
+     *  на экране, в диалог) это значение не отдаётся ни целиком, ни частями. */
+    fun pass(c: Context): String? = raw(c, KEY_PASS)
+
     private fun raw(c: Context, key: String): String? =
         prefs(c).getString(key, null)?.takeIf { it.isNotBlank() }
 

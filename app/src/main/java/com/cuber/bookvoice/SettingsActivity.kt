@@ -2,6 +2,7 @@ package com.cuber.bookvoice
 
 import android.Manifest
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -37,6 +38,7 @@ import androidx.core.content.edit
 import androidx.core.view.ViewCompat
 import androidx.core.view.doOnLayout
 import com.cuber.bookvoice.databinding.ActivitySettingsBinding
+import com.cuber.bookvoice.unlock.Unlock
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
 import java.util.Locale
@@ -3404,13 +3406,21 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
      * возврата; незрячий человек платит за это перечитыванием экрана. Здесь он
      * один раз проходит поля сверху вниз и жмёт «Сохранить».
      *
-     * ПОЧЕМУ ПАРОЛЬ НЕ ПОДСТАВЛЯЕТСЯ. Сохранённый пароль в поле было бы видно
-     * диктору, и он же читал бы его вслух при наведении. Пустое поле поэтому
-     * значит «оставить прежний», а не «стереть»: стереть можно кнопкой «Забыть
-     * сервер». Рядом — переключатель «Показать пароль» (тот же приём, что при
-     * входе в OPDS-библиотеку): перечитать своё человеку необходимо.
+     * КАК СЕЙЧАС УСТРОЕН ПАРОЛЬ, и это его полная логика (24.12.2026, его слово
+     * «пускай будет как у всех, но я должен слышать, что ввёл»):
+     * (1) при вводе пароль ВИДЕН по умолчанию — переключатель «Показать пароль»
+     *     включён и запоминается, потому что точки незрячему человеку не дают ровно
+     *     ничего, а защищают они только от чужих глаз;
+     * (2) сохранённый пароль в поле НЕ подставляется: посмотреть его можно только
+     *     отдельной кнопкой, и та сперва требует разблокировку телефона — ПИН или
+     *     отпечаток ([Unlock]);
+     * (3) на это окно запрещён снимок экрана, чтобы пароль не осел в карточках
+     *     недавних приложений и не уехал картинкой в чат;
+     * (4) пустое поле при сохранении значит «оставить прежний», а не «стереть»:
+     *     стирается кнопкой «Забыть сервер».
      */
     private fun webdavEditor() {
+        val stored = WebDav.hasPass(act)
         val url = field(
             getString(R.string.webdav_url_title),
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
@@ -3423,18 +3433,17 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         WebDav.user(act)?.let { login.setText(it) }
         val pass = field(
             getString(R.string.webdav_pass_title),
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_CLASS_TEXT or passInputType(passShown()),
         )
         pass.hint = getString(
-            if (WebDav.hasPass(act)) R.string.webdav_pass_kept else R.string.webdav_pass_hint
+            if (stored) R.string.webdav_pass_kept else R.string.webdav_pass_hint
         )
         val show = SwitchCompat(act).apply {
             setText(R.string.webdav_show)
+            isChecked = passShown()
             setOnCheckedChangeListener { _, on ->
-                val variation = if (on) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                else InputType.TYPE_TEXT_VARIATION_PASSWORD
-                pass.inputType = InputType.TYPE_CLASS_TEXT or variation
-                pass.setSelection(pass.text?.length ?: 0)
+                setPassShown(on)
+                applyPassMode(pass, on)
             }
         }
         val box = LinearLayout(act).apply {
@@ -3450,12 +3459,93 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
             .setView(box)
             .setPositiveButton(R.string.webdav_save) { _, _ -> saveWebDav(url, login, pass) }
             .setNegativeButton(R.string.toc_close, null)
+        if (stored) builder.setNeutralButton(R.string.webdav_reveal, null)
         // Предупреждаем про незащищённый адрес ДО сохранения, а не после: человек
         // вправе вести синхронизацию по локальной сети, но решать должен он.
         val plain = url.text?.toString()?.trim()?.startsWith("http://") == true ||
             WebDav.url(act)?.startsWith("http://") == true
         if (plain) builder.setMessage(getString(R.string.webdav_insecure))
-        builder.show()
+        val dlg = builder.create()
+        // Снимок экрана этого окна запрещаем прямо здесь: пароль в поле видим, а
+        // миниатюра недавних приложений живёт после закрытия окна.
+        dlg.window?.setFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SECURE,
+            android.view.WindowManager.LayoutParams.FLAG_SECURE,
+        )
+        dlg.show()
+        if (stored) {
+            // Кнопку вешаем ПОСЛЕ show: штатная кнопка диалога закрывает окно, а
+            // проверка разблокировкой — это секунды, и к моменту успеха окна уже не
+            // было бы. Поймано живым тестом: пароль «показан», а показать негде.
+            dlg.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+                revealStored(pass, show)
+            }
+        }
+    }
+
+    /** Помнит ли человек, что хочет видеть пароль (включено по умолчанию). */
+    private val passShowKey = "webdav_pass_show"
+
+    private fun passShown(): Boolean = prefs.getBoolean(passShowKey, true)
+
+    private fun setPassShown(on: Boolean) {
+        prefs.edit { putBoolean(passShowKey, on) }
+    }
+
+    /** Тип поля под режим: секретное или открытое. Разделение вынесено потому, что
+     *  режим ставится и при создании поля, и при каждом щелчке переключателя. */
+    private fun passInputType(visible: Boolean): Int =
+        if (visible) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        else InputType.TYPE_TEXT_VARIATION_PASSWORD
+
+    private fun applyPassMode(pass: EditText, visible: Boolean) {
+        pass.inputType = InputType.TYPE_CLASS_TEXT or passInputType(visible)
+        pass.setSelection(pass.text?.length ?: 0)
+    }
+
+    /**
+     * Показ сохранённого пароля. Сначала система спрашивает владельца телефона; если
+     * на этом телефоне спрашивать нечем (нет ни отпечатка, ни блокировки экрана),
+     * говорим об этом словами и всё равно показываем: иначе кнопка была бы обманом,
+     * а человек не смог бы узнать свой пароль вовсе.
+     */
+    private fun revealStored(pass: EditText, show: SwitchCompat) {
+        val stored = WebDav.pass(act)
+        if (stored.isNullOrEmpty()) {
+            toast(getString(R.string.webdav_reveal_none))
+            return
+        }
+        if (!Unlock.can(act)) {
+            Diag.log(act, "webdav", "проверка владельца недоступна, показываю пароль без неё")
+            putStored(pass, show, stored)
+            toast(getString(R.string.webdav_reveal_nolock))
+            return
+        }
+        Unlock.ask(
+            act,
+            getString(R.string.webdav_reveal),
+            onOk = {
+                putStored(pass, show, stored)
+                // В журнале — только факт показа. Самого пароля здесь ни в каком
+                // виде быть не может.
+                Diag.log(act, "webdav", "сохранённый пароль показан после проверки")
+            },
+            onNo = { why ->
+                Diag.log(act, "webdav", "показ пароля не состоялся: $why")
+                toast(why)
+            },
+        )
+    }
+
+    private fun putStored(pass: EditText, show: SwitchCompat, value: String) {
+        // Сначала переключаем режим — он сам делает поле открытым, — потом значение,
+        // чтобы диктор прочитал уже читаемое, а не точки.
+        if (!show.isChecked) show.isChecked = true else applyPassMode(pass, true)
+        pass.setText(value)
+        pass.setSelection(value.length)
+        // Фокус на поле: диктор сам прочитавшееся значение, и человеку не надо его
+        // искать по экрану.
+        pass.requestFocus()
     }
 
     /** Одно поле ввода с подписью, которую диктор скажет и когда поле уже
