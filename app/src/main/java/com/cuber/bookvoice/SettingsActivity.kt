@@ -3616,10 +3616,17 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
             // нет — WebDav.check возвращает только причину словами.
             Diag.log(ctx, "webdav", "проверка доступа: " + (err ?: "сервер отвечает, писать можно"))
             runOnUiThread {
-                toast(
-                    if (err == null) getString(R.string.webdav_check_ok)
-                    else getString(R.string.webdav_check_fail, err)
-                )
+                if (err == null) {
+                    toast(getString(R.string.webdav_check_ok))
+                } else {
+                    // Исход — окном, а не тостом (правило msg1942): в отказе теперь
+                    // может лежать целый адрес для вставки, тост с ним уходит раньше,
+                    // чем диктор дочитает. В окне можно переслушать и снять текст.
+                    MaterialAlertDialogBuilder(act)
+                        .setMessage(getString(R.string.webdav_check_fail, err))
+                        .setPositiveButton(R.string.toc_close, null)
+                        .show()
+                }
                 refreshRows()
             }
         }.start()

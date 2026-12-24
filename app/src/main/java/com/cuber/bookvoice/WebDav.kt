@@ -12,6 +12,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.IOException
@@ -477,9 +478,46 @@ object WebDav {
                 Diag.log(c, "webdav", "папки на сервере не было — создал")
             }
             probe.code == 401 || probe.code == 403 -> return c.getString(R.string.webdav_denied)
+            probe.code == 405 || probe.code == 501 ->
+                return nextcloudHint(c) ?: c.getString(R.string.webdav_no_propfind, brief(probe.base))
             else -> return c.getString(R.string.webdav_err, serverReason(probe.text, probe.code))
         }
         return ensureDirs(c)
+    }
+
+    /**
+     * Адрес оказался корнем сайта, а не папкой WebDAV (главная страница отвечает
+     * 405 на PROPFIND). Самый частый случай такого в жизни — NextCloud: у него
+     * ШАРЫ висит на /remote.php/dav/files/<логин>/, а человек вписывает просто
+     * адрес сервера. Спрашиваем у сервера его же визитку status.php: если это
+     * действительно NextCloud, отдаём точный адрес целиком — человеку остаётся
+     * заменить его в окне (сам молча переписать адрес нельзя: логин для входа в
+     * NextCloud не всегда тот же, что имя папки, и угадать путь — значит потом
+     * писать не туда).
+     */
+    private fun nextcloudHint(c: Context): String? {
+        val base = url(c) ?: return null
+        val root = runCatching {
+            base.toHttpUrlOrNull()?.newBuilder()?.encodedPath("/")?.query(null)?.fragment(null)?.build()
+        }.getOrNull() ?: return null
+        val isNextcloud = runCatching {
+            val req = Request.Builder()
+                .url(root.newBuilder().addPathSegment("status.php").build())
+                .header("User-Agent", "BookVoice")
+                .build()
+            client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return@use false
+                JSONObject(r.body?.string().orEmpty()).optString("productname") == "Nextcloud"
+            }
+        }.getOrDefault(false)
+        if (!isNextcloud) return null
+        val name = user(c)?.takeIf { it.isNotBlank() } ?: "<логин>"
+        val dav = runCatching {
+            root.newBuilder().addPathSegment("remote.php").addPathSegment("dav")
+                .addPathSegment("files").addPathSegment(name).build().toString()
+        }.getOrNull() ?: return null
+        Diag.log(c, "webdav", "корень сайта — это Nextcloud; вебдав ждёт адрес $dav")
+        return c.getString(R.string.webdav_nextcloud, dav)
     }
 
     // ---------------- То, чего ждёт интерфейс Cloud из SyncStore ----------------
