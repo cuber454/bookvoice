@@ -25,6 +25,8 @@ import android.util.Log
  * adb shell am broadcast -a com.cuber.bookvoice.TEST.state
  * adb shell am broadcast -a com.cuber.bookvoice.TEST.route
  * adb shell am broadcast -a com.cuber.bookvoice.TEST.route --ez fake true
+ * adb shell am broadcast -a com.cuber.bookvoice.TEST.webdav --ez check true
+ * adb shell am broadcast -a com.cuber.bookvoice.TEST.webdav --ez sync true
  * ```
  *
  * ВАЖНО, ЧЕГО ЗДЕСЬ НЕТ И НЕ ДОЛЖНО БЫТЬ: команд, которые чистят библиотеку,
@@ -145,6 +147,59 @@ class TestHooks : BroadcastReceiver() {
                     Diag.log(app, "route", "самопроверка: притворяюсь, что звук ушёл в динамик")
                     ReaderEngine.testRouteLost()
                 }
+            }
+
+            ACTION_WEBDAV -> {
+                // СВОЙ СЕРВЕР (24.12.2026). Самопроверка WebDAV: что задано,
+                // пускает ли сервер и что лежит в папке. Нужна, чтобы разбирать
+                // чужой NextCloud по журналу, а не угадывать: у каждого человека
+                // там свой Apache, свой прокси и свои права на запись.
+                //
+                // `--ez check true` — проверить доступ и завести папки.
+                // `--ez sync true` — проверить и провести полный прогон вместе с
+                //      книгами, чтобы одним заходом увидеть весь путь: список,
+                //      заливку, забор и перенос убранного в корзину.
+                // Сеть — из фонового потока: прогон с книгами длится минуты.
+                Diag.mirrorToLogcat = true
+                val base = WebDav.url(app)
+                Diag.log(
+                    app, "webdav",
+                    "самопроверка: адрес ${base?.let { WebDav.brief(it) } ?: "не задан"}; " +
+                        "вход " + (if (WebDav.user(app) == null) "без имени" else "с именем") +
+                        "; пароль " + (if (WebDav.hasPass(app)) "задан" else "не задан") +
+                        "; место синхронизации: ${SyncStore.kind(app)}",
+                )
+                val wantCheck = intent.getBooleanExtra("check", false)
+                val wantSync = intent.getBooleanExtra("sync", false)
+                if (!wantCheck && !wantSync) return
+                Thread {
+                    val err = WebDav.check(app)
+                    if (err != null) {
+                        Diag.log(app, "webdav", "проверка не прошла: $err")
+                    } else {
+                        val docs = WebDav.listSync(app)
+                        val books = WebDav.listBooks(app)
+                        Diag.log(
+                            app, "webdav",
+                            "проверка: сервер отвечает, писать можно; файлов синхронизации " +
+                                "${docs.list.size}${docs.error?.let { " (список не полон: $it)" } ?: ""}, " +
+                                "книг ${books.list.size}${books.error?.let { " (список не полон: $it)" } ?: ""}",
+                        )
+                        books.list.take(12).forEach {
+                            Diag.log(app, "webdav", "книга на сервере: ${it.name}, ${it.size}Б")
+                        }
+                    }
+                    if (wantSync && err == null) {
+                        val r = SyncStore.sync(app, withBooks = true)
+                        Diag.log(
+                            app, "webdav",
+                            "прогон: мест ${r.got}/${r.sent}, цитат ${r.quotes}, " +
+                                "книг залито ${r.booksUp} (сбоев ${r.booksFailed}), " +
+                                "убрано с полки ${r.gone}, в корзину ${r.moved}, " +
+                                "ошибка: ${r.error ?: "нет"}; итог: ${SyncStore.lastResult(app)}",
+                        )
+                    }
+                }.start()
             }
 
             ACTION_LIB -> {
@@ -293,5 +348,6 @@ class TestHooks : BroadcastReceiver() {
         const val ACTION_LIB = "com.cuber.bookvoice.TEST.lib"
         const val ACTION_A11Y = "com.cuber.bookvoice.TEST.a11y"
         const val ACTION_ROUTE = "com.cuber.bookvoice.TEST.route"
+        const val ACTION_WEBDAV = "com.cuber.bookvoice.TEST.webdav"
     }
 }

@@ -199,10 +199,34 @@ object SyncStore {
         override fun moveToTrash(c: Context, name: String) = GoogleDrive.moveToTrash(c, name)
     }
 
-    // Место синхронизации выбирает владелец: Google, Яндекс или папка. Раньше
-    // приложение решало само (Гугл, если вход есть, иначе Яндекс, иначе папка), и
-    // в подсказках при этом оставался «Яндекс.Диск» — человек читал одно, а файл
-    // уезжал в другое место (разбор 28.09.2026).
+    /** Свой сервер (24.12.2026). Третья дверь наружу: человек поднимает NextCloud,
+     *  ownCloud или простую шару у себя, и ни один чужой аккаунт в синхронизации
+     *  не участвует. Всё, чем прогон отличается от Яндекса, спрятано в [WebDav]. */
+    private object WebDavCloud : Cloud {
+        override val title = "WebDAV"
+        override fun read(c: Context) = WebDav.readLegacy(c).let { Remote(it.body, it.error) }
+        override fun write(c: Context, body: String) = WebDav.writeLegacy(c, body)
+        override fun listDocs(c: Context) = WebDav.listSync(c).let {
+            RemoteList(it.list.map { e -> RemoteFile(e.name, e.size) }, it.error)
+        }
+        override fun readDoc(c: Context, name: String) =
+            WebDav.read(c, name).let { Remote(it.body, it.error) }
+        override fun writeDoc(c: Context, name: String, body: String) =
+            WebDav.write(c, name, body)
+        override fun listBooks(c: Context) = WebDav.listBooks(c).let {
+            RemoteList(it.list.map { e -> RemoteFile(e.name, e.size) }, it.error)
+        }
+        override fun ensureBooks(c: Context) = WebDav.ensureBooks(c)
+        override fun ensureTrash(c: Context) = WebDav.ensureTrash(c)
+        override fun uploadBook(c: Context, name: String, src: File) = WebDav.uploadBook(c, name, src)
+        override fun downloadBook(c: Context, name: String, dest: File) = WebDav.downloadBook(c, name, dest)
+        override fun moveToTrash(c: Context, name: String) = WebDav.moveToTrash(c, name)
+    }
+
+    // Место синхронизации выбирает владелец: Google, Яндекс, свой сервер (WebDAV)
+    // или папка. Раньше приложение решало само (Гугл, если вход есть, иначе Яндекс,
+    // иначе папка), и в подсказках при этом оставался «Яндекс.Диск» — человек читал
+    // одно, а файл уезжал в другое место (разбор 28.09.2026).
 
     /** Выбранное место. null — владелец ещё не выбирал (старые настройки). */
     fun chosen(c: Context): String? =
@@ -213,11 +237,14 @@ object SyncStore {
     }
 
     /** Каким местом работаем: выбор владельца, а пока его нет — по входам
-     *  (Google, иначе Яндекс, иначе папка). Догадку НЕ запоминаем: иначе она
-     *  застыла бы и потом мешала человеку войти в другое облако. */
+     *  (Google, иначе Яндекс, иначе свой сервер, иначе папка). Догадку НЕ
+     *  запоминаем: иначе она застыла бы и потом мешала человеку войти в другое
+     *  облако. Сервер стоит перед папкой нарочно: папку всегда надо выбрать
+     *  руками, а адрес человек задал осмысленно. */
     fun kind(c: Context): String = chosen(c) ?: when {
         GoogleDrive.connected(c) -> CLOUD_GOOGLE
         YandexDisk.connected(c) -> CLOUD_YANDEX
+        WebDav.connected(c) -> CLOUD_WEBDAV
         else -> CLOUD_FOLDER
     }
 
@@ -225,6 +252,7 @@ object SyncStore {
     fun ready(c: Context): Boolean = when (kind(c)) {
         CLOUD_GOOGLE -> GoogleDrive.connected(c)
         CLOUD_YANDEX -> YandexDisk.connected(c)
+        CLOUD_WEBDAV -> WebDav.connected(c)
         else -> folderFor(c) != null
     }
 
@@ -233,6 +261,7 @@ object SyncStore {
     private fun cloudFor(c: Context): Cloud? = when (kind(c)) {
         CLOUD_GOOGLE -> if (GoogleDrive.connected(c)) GoogleCloud else null
         CLOUD_YANDEX -> if (YandexDisk.connected(c)) YandexCloud else null
+        CLOUD_WEBDAV -> if (WebDav.connected(c)) WebDavCloud else null
         else -> null
     }
 
@@ -242,6 +271,10 @@ object SyncStore {
         else c.getString(R.string.sync_cloud_lost, c.getString(R.string.google_title))
         CLOUD_YANDEX -> if (YandexDisk.connected(c)) null
         else c.getString(R.string.sync_cloud_lost, c.getString(R.string.yandex_title))
+        // У сервера нет «входа заново»: там адрес и пароль, и чинится это
+        // вводом, а не браузером — поэтому строка своя, а не sync_cloud_lost.
+        CLOUD_WEBDAV -> if (WebDav.connected(c)) null
+        else c.getString(R.string.webdav_lost)
         else -> null
     }
 
@@ -262,7 +295,10 @@ object SyncStore {
     const val CLOUD_YANDEX = "yandex"
     const val CLOUD_FOLDER = "folder"
 
-    /** Ключ: выбранное место синхронизации (google, yandex, folder). */
+    /** Свой сервер по WebDAV (24.12.2026) — адрес задаёт сам владелец. */
+    const val CLOUD_WEBDAV = "webdav"
+
+    /** Ключ: выбранное место синхронизации (google, yandex, folder, webdav). */
     private const val KEY_CLOUD = "sync_cloud"
 
     /** Один прогон за раз: автосинхронизация может позваться и с полки, и из

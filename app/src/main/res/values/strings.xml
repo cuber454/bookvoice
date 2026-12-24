@@ -1583,11 +1583,49 @@
     <string name="google_err">Google Диск: %1$s</string>
     <string name="yandex_err">Яндекс.Диск: %1$s</string>
 
+    <!-- Свой сервер по WebDAV (24.12.2026). Третья дверь наружу для тех, кто
+         поднимает NextCloud или шару у себя: ни чужого аккаунта, ни подписки.
+         Адрес здесь — это адрес ПАПКИ, внутри неё программа сама заведёт `books`
+         и `trash`. Слово «WebDAV» в названии оставлено нарочно: человек, который
+         ставит себе сервер, ищет именно его, а не «свой сервер». -->
+    <string name="webdav_title">Свой сервер (WebDAV)</string>
+    <string name="webdav_off_state">не настроен, нажми, чтобы задать адрес</string>
+    <string name="webdav_none">сервер не задан</string>
+    <string name="webdav_edit">Задать адрес и вход</string>
+    <string name="webdav_edit_title">Сервер WebDAV: адрес и вход</string>
+    <string name="webdav_url_title">Адрес папки на сервере</string>
+    <string name="webdav_user_title">Имя пользователя</string>
+    <string name="webdav_pass_title">Пароль</string>
+    <string name="webdav_pass_hint">Пароль</string>
+    <!-- Пустое поле пароля означает «оставить прежний» — сохранённый пароль в
+         поле не показываем, потому что его прочтёт диктор вслух. -->
+    <string name="webdav_pass_kept">Пароль сохранён — пусто значит оставить прежний</string>
+    <string name="webdav_show">Показать пароль</string>
+    <string name="webdav_save">Сохранить</string>
+    <string name="webdav_saved">Сервер сохранён</string>
+    <string name="webdav_need_url">Адрес пуст — сервер не сохранён</string>
+    <string name="webdav_insecure">Внимание: адрес без https — пароль пойдёт по сети открытым текстом.</string>
+    <string name="webdav_check">Проверить доступ</string>
+    <string name="webdav_checking">Проверяю сервер…</string>
+    <string name="webdav_check_ok">Сервер отвечает, писать можно</string>
+    <string name="webdav_check_fail">Проверка не прошла: %1$s</string>
+    <string name="webdav_forget">Забыть сервер</string>
+    <string name="webdav_forgot">Сервер забыт, пароль удалён с телефона</string>
+    <string name="webdav_lost">Свой сервер: адрес или вход не подошли — проверь их в синхронизации</string>
+    <string name="webdav_err">Сервер: %1$s</string>
+    <string name="webdav_unreachable">Сервер не отвечает: %1$s</string>
+    <string name="webdav_bad_url">Адрес не разбирается как адрес сервера. Пример: https://сервер/remote.php/dav/files/имя/BookVoice</string>
+    <string name="webdav_denied">Сервер не пускает: имя или пароль не подошли</string>
+    <string name="webdav_not_found">На сервере нет такой папки: %1$s</string>
+    <string name="webdav_no_write">Сервер не принимает %1$s — проверь права на запись</string>
+    <string name="webdav_no_propfind">Сервер %1$s не отдаёт список файлов — он точно WebDAV?</string>
+    <string name="webdav_full">На сервере кончилось свободное место</string>
+
     <!-- Перенос книг (msg6130). Отдельная галочка от мест чтения: книги — это
          мегабайты, и решать про них владелец должен сам. Строка «Книги на
          Диске» — забор; он всегда рукой владельца, автоматически не тянем. -->
     <string name="sync_books_title">Переносить и книги</string>
-    <string name="sync_books_need_cloud">Сначала войди в облако — в Яндекс.Диск или в Google Диск: без этого книги не поедут</string>
+    <string name="sync_books_need_cloud">Сначала подключи место, куда ехать книгам: Яндекс.Диск, Google Диск или свой сервер WebDAV — без этого книги не поедут</string>
     <string name="sync_books_counting">Считаю книги…</string>
     <string name="sync_books_checking">Смотрю, что есть в облаке…</string>
     <string name="sync_books_check">Книги в облаке: нажми, чтобы проверить</string>

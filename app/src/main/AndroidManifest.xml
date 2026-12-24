@@ -343,6 +343,7 @@
                      TestHooks — внеси его и сюда, иначе команда долетает до системы и
                      молча отбрасывается. -->
                 <action android:name="com.cuber.bookvoice.TEST.route" />
+                <action android:name="com.cuber.bookvoice.TEST.webdav" />
             </intent-filter>
         </receiver>
 

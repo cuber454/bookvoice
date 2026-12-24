@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.speech.tts.Voice
+import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -21,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
+import android.widget.EditText
 import androidx.appcompat.widget.SwitchCompat
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -3191,6 +3193,7 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         val where = when (SyncStore.kind(act)) {
             SyncStore.CLOUD_GOOGLE -> getString(R.string.google_title)
             SyncStore.CLOUD_YANDEX -> getString(R.string.yandex_title)
+            SyncStore.CLOUD_WEBDAV -> getString(R.string.webdav_title)
             else -> getString(R.string.sync_place_folder)
         }
         return getString(R.string.sync_place_title) + ": " + where
@@ -3200,11 +3203,13 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
     private fun syncAccountLabel(): String = when (SyncStore.kind(act)) {
         SyncStore.CLOUD_GOOGLE -> googleLabel()
         SyncStore.CLOUD_YANDEX -> yandexLabel()
+        SyncStore.CLOUD_WEBDAV -> webdavLabel()
         else -> getString(R.string.sync_dir_title) + ": " + syncDirLabel()
     }
 
-    /** Выбор места синхронизации: Google, Яндекс или папка. Одного, не всех сразу:
-     *  два облака разом — это две разные правды о месте чтения на одном телефоне.
+    /** Выбор места синхронизации: Google, Яндекс, свой сервер (WebDAV) или папка.
+     *  Одного, не всех сразу: два облака разом — это две разные правды о месте
+     *  чтения на одном телефоне.
      *
      *  24.12.2026, пункт 19 отчёта по настройкам (20.12.2026): раньше список собирался
      *  через `setItems`, а состояние ВШИВАЛОСЬ В ТЕКСТ пункта словом «выбрано». Ресурс
@@ -3220,11 +3225,13 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         val values = arrayOf(
             SyncStore.CLOUD_GOOGLE,
             SyncStore.CLOUD_YANDEX,
+            SyncStore.CLOUD_WEBDAV,
             SyncStore.CLOUD_FOLDER,
         )
         val labels = arrayOf(
             getString(R.string.google_title),
             getString(R.string.yandex_title),
+            getString(R.string.webdav_title),
             getString(R.string.sync_place_folder),
         )
         val idx = values.indexOf(now).coerceAtLeast(0)
@@ -3241,6 +3248,7 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
                 when {
                     kind == SyncStore.CLOUD_GOOGLE && !GoogleDrive.connected(act) -> googleAction()
                     kind == SyncStore.CLOUD_YANDEX && !YandexDisk.connected(act) -> yandexAction()
+                    kind == SyncStore.CLOUD_WEBDAV && !WebDav.connected(act) -> webdavEditor()
                     kind == SyncStore.CLOUD_FOLDER && SyncStore.folderFor(act) == null -> pickSyncDir()
                 }
             }
@@ -3253,6 +3261,7 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
         when (SyncStore.kind(act)) {
             SyncStore.CLOUD_GOOGLE -> googleAction()
             SyncStore.CLOUD_YANDEX -> yandexAction()
+            SyncStore.CLOUD_WEBDAV -> webdavAction()
             else -> pickSyncDir()
         }
     }
@@ -3349,6 +3358,174 @@ class SettingsActivity(private val act: SettingsWindowActivity) {
                 else toast(getString(R.string.google_check_fail, err))
             }
         }.start()
+    }
+
+    // ---------------- Свой сервер по WebDAV (24.12.2026) ----------------
+    //
+    // Для тех, кто поднимает NextCloud или шару у себя и не хочет отдавать места
+    // чтения чужому облаку. Строка устроена как яндексова: одно имя на экране,
+    // внутри — три действия. Пароль не показывается ни здесь, ни в журнале: экран
+    // читает диктор, а рядом с человеком бывают другие люди.
+
+    /** Строка «Свой сервер»: адрес и имя входа словами. */
+    private fun webdavLabel(): String = getString(R.string.webdav_title) + ": " +
+        if (WebDav.connected(act)) WebDav.describe(act)
+        else getString(R.string.webdav_off_state)
+
+    /** Действие строки сервера: настроить, проверить или забыть. */
+    private fun webdavAction() {
+        val items = if (WebDav.connected(act)) {
+            arrayOf(
+                getString(R.string.webdav_edit),
+                getString(R.string.webdav_check),
+                getString(R.string.webdav_forget),
+            )
+        } else {
+            arrayOf(getString(R.string.webdav_edit))
+        }
+        MaterialAlertDialogBuilder(act)
+            .setTitle(R.string.webdav_title)
+            .setItems(items) { _, which ->
+                when {
+                    !WebDav.connected(act) -> webdavEditor()
+                    which == 0 -> webdavEditor()
+                    which == 1 -> checkWebDav()
+                    else -> forgetWebDav()
+                }
+            }
+            .setNegativeButton(R.string.toc_close, null)
+            .show()
+    }
+
+    /**
+     * Окно настроек сервера: адрес, имя, пароль.
+     *
+     * ПОЧЕМУ ВСЁ В ОДНОМ ОКНЕ. Три отдельных вопроса — это три окна и три
+     * возврата; незрячий человек платит за это перечитыванием экрана. Здесь он
+     * один раз проходит поля сверху вниз и жмёт «Сохранить».
+     *
+     * ПОЧЕМУ ПАРОЛЬ НЕ ПОДСТАВЛЯЕТСЯ. Сохранённый пароль в поле было бы видно
+     * диктору, и он же читал бы его вслух при наведении. Пустое поле поэтому
+     * значит «оставить прежний», а не «стереть»: стереть можно кнопкой «Забыть
+     * сервер». Рядом — переключатель «Показать пароль» (тот же приём, что при
+     * входе в OPDS-библиотеку): перечитать своё человеку необходимо.
+     */
+    private fun webdavEditor() {
+        val url = field(
+            getString(R.string.webdav_url_title),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+        )
+        WebDav.url(act)?.let { url.setText(it) }
+        val login = field(
+            getString(R.string.webdav_user_title),
+            InputType.TYPE_CLASS_TEXT,
+        )
+        WebDav.user(act)?.let { login.setText(it) }
+        val pass = field(
+            getString(R.string.webdav_pass_title),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+        )
+        pass.hint = getString(
+            if (WebDav.hasPass(act)) R.string.webdav_pass_kept else R.string.webdav_pass_hint
+        )
+        val show = SwitchCompat(act).apply {
+            setText(R.string.webdav_show)
+            setOnCheckedChangeListener { _, on ->
+                val variation = if (on) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                else InputType.TYPE_TEXT_VARIATION_PASSWORD
+                pass.inputType = InputType.TYPE_CLASS_TEXT or variation
+                pass.setSelection(pass.text?.length ?: 0)
+            }
+        }
+        val box = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(url, lp().apply { bottomMargin = dp(6) })
+            addView(login, lp().apply { bottomMargin = dp(6) })
+            addView(pass, lp().apply { bottomMargin = dp(6) })
+            addView(show)
+        }
+        val builder = MaterialAlertDialogBuilder(act)
+            .setTitle(R.string.webdav_edit_title)
+            .setView(box)
+            .setPositiveButton(R.string.webdav_save) { _, _ -> saveWebDav(url, login, pass) }
+            .setNegativeButton(R.string.toc_close, null)
+        // Предупреждаем про незащищённый адрес ДО сохранения, а не после: человек
+        // вправе вести синхронизацию по локальной сети, но решать должен он.
+        val plain = url.text?.toString()?.trim()?.startsWith("http://") == true ||
+            WebDav.url(act)?.startsWith("http://") == true
+        if (plain) builder.setMessage(getString(R.string.webdav_insecure))
+        builder.show()
+    }
+
+    /** Одно поле ввода с подписью, которую диктор скажет и когда поле уже
+     *  заполнено: hint при тексте исчезает, поэтому имя ставим и туда, и в
+     *  описание доступности.
+     *
+     *  ЛОВУШКА ПРО ОДНУ СТРОКУ (24.12.2026, поймано на дампе экрана): `isSingleLine
+     *  = true` внутри TextView сбрасывает ввод по маске класса и ВЫБИВАЕТ вариант
+     *  «пароль» — поле остаётся одинарной строкой, но перестаёт быть секретным:
+     *  диктор читает набранный пароль буквами вслух. Проверено дампом: у поля с
+     *  `isSingleLine` узел отдаёт `password="false"` и текст целиком. Поэтому одна
+     *  строка делаем через `maxLines`, а `inputType` ставим ПОСЛЕ всего. */
+    private fun field(label: String, inputType: Int): EditText = EditText(act).apply {
+        hint = label
+        contentDescription = label
+        maxLines = 1
+        // Автоподстановку браузера и менеджеров паролей просим не трогать: в этом
+        // поле человек набирает адрес своего сервера, а полезная панель поверх
+        // поля сбивает обход диктором. Свойство появилось в Android 8 (API 26),
+        // поэтому под проверкой версии — на Android 7 его просто нет.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        this.inputType = inputType
+    }
+
+    private fun saveWebDav(url: EditText, login: EditText, pass: EditText) {
+        val raw = url.text?.toString()?.trim().orEmpty()
+        if (raw.isBlank()) {
+            toast(getString(R.string.webdav_need_url))
+            return
+        }
+        val typed = pass.text?.toString()
+        // Пустое поле пароля — «не трогать сохранённый» (см. webdavEditor).
+        val keep = if (typed.isNullOrEmpty()) null else typed
+        WebDav.save(act, raw, login.text?.toString()?.trim().orEmpty(), keep)
+        // Задал сервер — значит синхронизировать хотим туда: место выбираем сразу,
+        // иначе человек сохранит адрес и уйдёт, а файл по-прежнему поедет в папку.
+        SyncStore.setChosen(act, SyncStore.CLOUD_WEBDAV)
+        toast(getString(R.string.webdav_saved))
+        refreshRows()
+        checkWebDav()
+    }
+
+    /** Проверка доступа: достучались ли, подошёл ли вход и можно ли писать.
+     *  Папку на сервере заводим здесь же — иначе первый прогон молча упёрся бы
+     *  в «нет такой папки», а это ровно то, что человек пришёл проверить. */
+    private fun checkWebDav() {
+        toast(getString(R.string.webdav_checking))
+        val ctx = act.applicationContext
+        Thread {
+            val err = WebDav.check(ctx)
+            // Исход проверки обязан попасть в журнал: человек может позвать её на
+            // чужом сервере, где всё держится на присланном diag.log. Пароля тут
+            // нет — WebDav.check возвращает только причину словами.
+            Diag.log(ctx, "webdav", "проверка доступа: " + (err ?: "сервер отвечает, писать можно"))
+            runOnUiThread {
+                toast(
+                    if (err == null) getString(R.string.webdav_check_ok)
+                    else getString(R.string.webdav_check_fail, err)
+                )
+                refreshRows()
+            }
+        }.start()
+    }
+
+    private fun forgetWebDav() {
+        WebDav.reset(act)
+        toast(getString(R.string.webdav_forgot))
+        refreshRows()
     }
 
     // ---------------- Перенос книг (msg6130) ----------------

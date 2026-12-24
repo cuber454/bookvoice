@@ -299,6 +299,15 @@ object WhatsNew {
             R.string.whats_new_267_3,
             R.string.whats_new_267_4,
         ),
+        // 0.9.10 (24.12.2026): своя синхронизация по WebDAV — третья дверь наружу
+        // после Яндекса и Google, для тех, кто поднимает NextCloud у себя. Плюс
+        // разобранная простыня «Что нового» (по окну на выпуск, правка 3bb1b7c
+        // лежала в репозитории с ночи и уехала первым же выпуском).
+        268 to listOf(
+            R.string.whats_new_268_1,
+            R.string.whats_new_268_2,
+            R.string.whats_new_268_3,
+        ),
     )
 
     private fun prefs(c: Context): SharedPreferences =
