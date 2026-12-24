@@ -344,6 +344,7 @@
                      молча отбрасывается. -->
                 <action android:name="com.cuber.bookvoice.TEST.route" />
                 <action android:name="com.cuber.bookvoice.TEST.webdav" />
+                <action android:name="com.cuber.bookvoice.TEST.update" />
             </intent-filter>
         </receiver>
 

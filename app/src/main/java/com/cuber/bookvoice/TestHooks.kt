@@ -27,6 +27,8 @@ import android.util.Log
  * adb shell am broadcast -a com.cuber.bookvoice.TEST.route --ez fake true
  * adb shell am broadcast -a com.cuber.bookvoice.TEST.webdav --ez check true
  * adb shell am broadcast -a com.cuber.bookvoice.TEST.webdav --ez sync true
+ * adb shell am broadcast -a com.cuber.bookvoice.TEST.update
+ * adb shell am broadcast -a com.cuber.bookvoice.TEST.update --es offer 0.9.11 --es url https://...
  * ```
  *
  * ВАЖНО, ЧЕГО ЗДЕСЬ НЕТ И НЕ ДОЛЖНО БЫТЬ: команд, которые чистят библиотеку,
@@ -202,6 +204,32 @@ class TestHooks : BroadcastReceiver() {
                 }.start()
             }
 
+            ACTION_UPDATE -> {
+                // АВТООБНОВЛЕНИЕ (24.12.2026): что видно о проверке из журнала —
+                // флажок, день последней сверки, отклонённая версия и ждущая
+                // показа. `--es offer <версия>` — притвориться, что GitHub нашёл
+                // новый выпуск (адрес берётся настоящий, из последнего релиза):
+                // предложение сохранится и всплывёт на первом же праздном показе
+                // полки — тем же путём, каким оно всплывает по-настоящему.
+                Diag.mirrorToLogcat = true
+                val p = app.getSharedPreferences("reader", Context.MODE_PRIVATE)
+                Diag.log(
+                    app, "update",
+                    "самопроверка: авто " + (if (UpdateFlow.isAuto(app)) "включено" else "выключено") +
+                        "; сверялись " + (p.getString("update_auto_last_day", null) ?: "никогда") +
+                        "; отклонена " + (p.getString("update_offered_version", null) ?: "нет") +
+                        "; ждёт показа " + (p.getString("update_pending_version", null) ?: "ничего"),
+                )
+                intent.getStringExtra("offer")?.let { ver ->
+                    val url = intent.getStringExtra("url").orEmpty()
+                    if (url.startsWith("https://")) {
+                        UpdateFlow.testOffer(app, ver, url)
+                    } else {
+                        Diag.log(app, "update", "самопроверка: адрес не https — притворство отброшено")
+                    }
+                }
+            }
+
             ACTION_LIB -> {
                 // ВЫГРУЗИТЬ СПИСОК БИБЛИОТЕКИ В LOGCAT (29.10.2026, просьба Сержа:
                 // «проверь, все ли книги из папки в библиотеке»). library.json лежит
@@ -349,5 +377,6 @@ class TestHooks : BroadcastReceiver() {
         const val ACTION_A11Y = "com.cuber.bookvoice.TEST.a11y"
         const val ACTION_ROUTE = "com.cuber.bookvoice.TEST.route"
         const val ACTION_WEBDAV = "com.cuber.bookvoice.TEST.webdav"
+        const val ACTION_UPDATE = "com.cuber.bookvoice.TEST.update"
     }
 }

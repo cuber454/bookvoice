@@ -307,6 +307,7 @@ object WhatsNew {
             R.string.whats_new_268_1,
             R.string.whats_new_268_2,
             R.string.whats_new_268_3,
+            R.string.whats_new_268_4,
         ),
     )
 
