@@ -596,13 +596,13 @@
          в главном списке Настроек. Не значения, а «что внутри» — помогает найти раздел. -->
     <!-- 30.09.2026: подсказки корневых строк переписаны ключевыми словами
          (Серж: «как-то очень всё длинно и заумно»). -->
-    <string name="settings_group_voice_hint">Голос, скорость и прямая речь</string>
-    <string name="settings_group_reading_hint">Начало чтения, переходы, паузы, остановки, листание</string>
+    <string name="settings_group_voice_hint">Движок, скорость и прямая речь</string>
+    <string name="settings_group_reading_hint">Стартовый экран, начало чтения, переходы, паузы, остановки, листание</string>
     <string name="settings_group_appearance_hint">Шрифт, контраст, подсветка фразы и цвет кнопок</string>
     <string name="settings_group_reader_hint">Экран чтения книги, разбор книги и системные кнопки</string>
     <string name="settings_group_start_hint">Свайпы, кнопки на экране, гарнитура, прыжок, долгое нажатие</string>
     <string name="settings_group_library_hint">Папка книг, фильтры полки, скачивание, копии, синхронизация</string>
-    <string name="settings_group_diag_hint">Обновления, журнал, словарь, сон и стартовый экран</string>
+    <string name="settings_group_diag_hint">Обновления, журнал, словарь и сон</string>
     <string name="settings_group_experiment_hint">Очередь фраз, пометки движка и проба движка</string>
     <!-- Варианты руки «по одной фразе» в экспериментальных настройках (06.10.2026):
          «авто» — по пометке пары «движок + голос» (см. SpeechPlayer.directAhead). -->
